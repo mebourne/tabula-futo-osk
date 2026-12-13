@@ -1929,7 +1929,12 @@ export class TabulaKeyboard {
     _swEligible(btn) {
         return this._swOn() && this._isLetterDef(btn._keyDef) && !this.fnActive &&
             !this._leftCtrlActive && !this._rightCtrlActive && !this.altActive && !this._superDown &&
-            this._fieldTypeAllowed();
+            (this._inTerminal() ? this._swTerminalAllowed() : this._fieldTypeAllowed());
+    }
+
+    _swTerminalAllowed() {
+        return !Main.sessionMode.isLocked && !this._focusInShell() && !!global.display.focus_window &&
+            this._settings.get_boolean('swipe-in-terminals') && this._fieldTypeAllowed(true);
     }
 
     _swBegin(btn, event) {
@@ -2064,22 +2069,23 @@ export class TabulaKeyboard {
     }
 
     _swFinish(sw) {
+        const terminal = this._inTerminal();
         if (!sw || !this._swDecoder || (sw.epoch !== undefined && sw.epoch !== this._editEpoch) ||
             (sw.geometry !== undefined && sw.geometry !== this._swGeometryEpoch) ||
-            Main.sessionMode.isLocked || !this._fieldTypeAllowed())
+            Main.sessionMode.isLocked || !(terminal ? this._swTerminalAllowed() : this._fieldTypeAllowed()))
             return;
         this._keySeq++;
         this._swEnsureDecoder();
         const [ox, oy] = this._swOrigin;
         const pts = sw.pts.map(([x, y]) => [x - ox, y - oy]);
-        const request = this._futoSwipeRequest(sw, ox, oy);
-        const before = request ? this._surroundingBefore() : this._nwContextText();
+        const request = this._futoSwipeRequest(sw, ox, oy, terminal);
+        const before = terminal ? null : (request ? this._surroundingBefore() : this._nwContextText());
         const ctx = before !== null ? TL.predictionContext(before) : null;
         if (request) {
             const context = (before ?? '').slice(-1024).toLowerCase().match(/[a-z]+(?:['’][a-z]+)*/g) ?? [];
             const id = this._keySeq;
             const pending = { id, epoch: this._editEpoch, geometry: this._swGeometryEpoch,
-                focus: Main.inputMethod.currentFocus, window: global.display.focus_window, pts, before, ctx };
+                focus: Main.inputMethod.currentFocus, window: global.display.focus_window, pts, before, ctx, terminal };
             if (this._futoSwipe.send({ id, ...request, context: context.slice(-12) })) {
                 this._pendingSwipe = pending;
                 this._oneShot(150, () => {
@@ -2089,7 +2095,7 @@ export class TabulaKeyboard {
                 return;
             }
         }
-        this._swCommit(this._swBuiltin(pts, ctx), before, ctx);
+        this._swCommit(this._swBuiltin(pts, ctx), before, ctx, terminal);
     }
 
     _canCommitRecognition() {
@@ -2124,9 +2130,9 @@ export class TabulaKeyboard {
         this._voiceSync();
     }
 
-    _futoSwipeRequest(sw, ox, oy) {
+    _futoSwipeRequest(sw, ox, oy, terminal) {
         if (!this._futoSwipeReady || !this._settings.get_boolean('futo-swipe') ||
-            !this._canCommitRecognition() || !sw.timed || sw.timed.length < 3 ||
+            (!terminal && !this._canCommitRecognition()) || !sw.timed || sw.timed.length < 3 ||
             sw.timed.at(-1)[2] === 0 || !['us', 'phone'].includes(this._currentLayoutKey))
             return null;
         const keys = this._swKeys;
@@ -2193,11 +2199,12 @@ export class TabulaKeyboard {
         if (!pending || !this.isOpen || this._destroyed || !this._swOn() ||
             pending.id !== this._keySeq || pending.epoch !== this._editEpoch ||
             pending.geometry !== this._swGeometryEpoch || pending.window !== global.display.focus_window ||
-            pending.focus !== Main.inputMethod.currentFocus || !this._canCommitRecognition())
+            pending.focus !== Main.inputMethod.currentFocus || pending.terminal !== this._inTerminal() ||
+            !(pending.terminal ? this._swTerminalAllowed() : this._canCommitRecognition()))
             return;
         // A quick following tap finishes this word locally before sending any key events.
         this._swCommit(words?.length ? words : this._swBuiltin(pending.pts, pending.ctx),
-            pending.before, pending.ctx);
+            pending.before, pending.ctx, pending.terminal);
     }
 
     _buildVoicePanel() {
@@ -2576,9 +2583,23 @@ export class TabulaKeyboard {
         return res.map(r => r.word);
     }
 
-    _swCommit(words, before, ctx) {
+    _swCommit(words, before, ctx, terminal) {
         if (!words.length)
             return;
+        if (terminal) {
+            // A terminal can be running a full-screen app or a hidden prompt. Don't read
+            // its context, learn commands, or offer to rewrite text with Backspace.
+            const steps = this._keySteps(this._swCase(words[0], null) + ' ');
+            if (steps) {
+                const window = global.display.focus_window;
+                const focus = Main.inputMethod.currentFocus;
+                this._tsPlay(steps, () => window === global.display.focus_window &&
+                    focus === Main.inputMethod.currentFocus && this._inTerminal() && this._swTerminalAllowed());
+            }
+            this._finishModifiers();
+            this._tsRefresh();
+            return;
+        }
         const cased = words.map(word => this._swCase(word, ctx));
         // A space first when the swipe follows a word or punctuation
         const prefix = (before && /[\p{L}\p{N}.,!?;:)\]}]$/u.test(before)) ? ' ' : '';
@@ -2969,7 +2990,7 @@ export class TabulaKeyboard {
                 btn.label = '◀ Delete';
                 // Shift stays held for the whole swipe: Left grows the selection.
                 // Terminals cannot select text: there the swipe only counts characters.
-                this._backspaceTerm = this._bsInTerminal();
+                this._backspaceTerm = this._inTerminal();
                 if (!this._backspaceTerm) {
                     this._input.queuePress(42);
                     this._backspaceShift = true;
@@ -3132,7 +3153,7 @@ export class TabulaKeyboard {
 
     // Focused field is a terminal (VTE reports the TERMINAL purpose; the window class
     // catches terminals that do not)
-    _bsInTerminal() {
+    _inTerminal() {
         try {
             const im = Main.inputMethod;
             const P = Clutter.InputContentPurpose;
@@ -4238,14 +4259,15 @@ export class TabulaKeyboard {
     // Field type check from the Clutter-side purpose/hints (not the IBus copies in
     // im._purpose/_hints, whose hint bits differ). Does not require a focus object, so it
     // can gate the engine before the shell has finished focusing the field.
-    _fieldTypeAllowed() {
+    _fieldTypeAllowed(allowTerminal = false) {
         try {
             const im = Main.inputMethod;
             if (!im)
                 return false;
             const P = Clutter.InputContentPurpose;
-            const blocked = [P.PASSWORD, P.PIN, P.TERMINAL, P.URL, P.EMAIL, P.DIGITS, P.NUMBER, P.PHONE]
-                .filter(v => v !== undefined);
+            const blocked = [P.PASSWORD, P.PIN, P.URL, P.EMAIL, P.DIGITS, P.NUMBER, P.PHONE];
+            if (!allowTerminal)
+                blocked.push(P.TERMINAL);
             const purpose = im.contentPurpose ?? im.content_purpose;
             if (purpose !== undefined && purpose !== null && blocked.includes(purpose))
                 return false;
@@ -4557,7 +4579,7 @@ export class TabulaKeyboard {
         if (text !== undefined)
             St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, text);
         // Use the app's paste action, including its handling of selections and rich content.
-        this._input.tapCombo(this._bsInTerminal() ? [29, 42] : [29], 47);
+        this._input.tapCombo(this._inTerminal() ? [29, 42] : [29], 47);
         this._acUpdate();
     }
 
@@ -5366,7 +5388,9 @@ export class TabulaKeyboard {
 
     // Plays key steps ({code, shift} or {keyval}) 20 ms apart. Steps queue up behind any
     // playback that is still running, so a correction never cuts another one short.
-    _tsPlay(steps) {
+    _tsPlay(steps, stillFocused = null) {
+        if (stillFocused)
+            steps = steps.map(step => ({ ...step, stillFocused }));
         this._tsPlayQueue = (this._tsPlayQueue || []).concat(steps);
         if (this._tsPlayId)
             return;
@@ -5377,6 +5401,10 @@ export class TabulaKeyboard {
                 return GLib.SOURCE_REMOVE;
             }
             const s = this._tsPlayQueue.shift();
+            if (s.stillFocused && !s.stillFocused()) {
+                this._tsPlayQueue = this._tsPlayQueue.filter(step => step.stillFocused !== s.stillFocused);
+                return GLib.SOURCE_CONTINUE;
+            }
             if (s.keyval) {
                 this._input.tapKeyval(s.keyval);
                 return GLib.SOURCE_CONTINUE;

@@ -158,6 +158,10 @@
       <default>false</default>
       <summary>Slide across the letters to type a word (English)</summary>
     </key>
+    <key name="swipe-in-terminals" type="b">
+      <default>false</default>
+      <summary>Allow swipe typing in terminals without submitting commands</summary>
+    </key>
     <key name="futo-swipe" type="b">
       <default>false</default>
       <summary>Prefer FUTO Swipe when the optional helper is installed</summary>

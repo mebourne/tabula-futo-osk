@@ -113,9 +113,13 @@ The sensitivity of both gestures can be set in pixels per character.
 * **Swipe typing (English, optional):** turn it on in Settings → Typing Help. Slide from the first letter across the others and
   lift your finger: the word is typed with a space, and three other guesses appear in the suggestion bar (tap one to swap it in).
   Backspace right after a swipe deletes the whole word. Taps and holds for accents work as before.
+* **Swipe in terminals (off by default):** enable this under Typing Help as well as Swipe typing. Tabula sends the word and a
+  space as keystrokes, without pressing Enter, offering replacements, or learning from terminal text. Avoid swiping at password
+  prompts: terminals may not tell Tabula when input is hidden.
 * **Powered by FUTO Swipe (experimental):** [install the swipe helper and models](native/swipe.md), then enable **Swipe typing**
   and **Powered by FUTO Swipe** in Typing Help. On the built-in English US and Tablet layouts, Tabula prefers FUTO in supported
-  text fields and falls back to its built-in recognizer if FUTO is unavailable. Other individual keys still send key events.
+  text fields and, if enabled, in terminals without sending context. Tabula falls back to its built-in recognizer if FUTO is
+  unavailable. Other individual keys still send key events.
 * **FUTO Voice dictation (experimental, English):** [install the PipeWire helper and model](native/voice.md), then enable
   **FUTO Voice dictation** in Typing Help. Tap the mic next to Space. The typing keys give way to the transcript and a column of actions.
   **Stop** pauses recording without inserting. Tap a word or drag across several to select them, then **Delete** or **Replace**.
