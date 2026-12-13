@@ -3107,6 +3107,13 @@ export class TabulaKeyboard {
         this._applyGeometry();
     }
 
+    _clampFloatingPosition(monitor, width, height, x, y) {
+        return [
+            monitor.x + Math.max(0, Math.min(monitor.width - width, x)),
+            monitor.y + Math.max(0, Math.min(monitor.height - height, Math.max(30, y))),
+        ];
+    }
+
     _setupDragging(handle) {
         const MIN_PCT = 20;
         const MAX_PCT = 55;
@@ -3121,6 +3128,7 @@ export class TabulaKeyboard {
         let isTouch = false;
         let slot = null;
         let seq = null;
+        let first, second, pinchStart, pinchDevice;
 
         const seqOf = ev => {
             const sq = (typeof ev.get_event_sequence === 'function') ? ev.get_event_sequence() : null;
@@ -3142,10 +3150,11 @@ export class TabulaKeyboard {
                     this._applyGeometry();
                 }
             } else if (isDragging) {
+                first = [x, y];
                 const mon = Main.layoutManager.primaryMonitor;
-                const newX = Math.max(0, Math.min(mon.width - this.actor.width, actorStartX + (x - dragStartX)));
-                const newY = Math.max(30, Math.min(mon.height - this.actor.height, actorStartY + (y - dragStartY)));
-                this.actor.set_position(newX, newY);
+                if (mon)
+                    this.actor.set_position(...this._clampFloatingPosition(mon, this.actor.width, this.actor.height,
+                        actorStartX + (x - dragStartX) - mon.x, actorStartY + (y - dragStartY) - mon.y));
             }
         };
 
@@ -3158,6 +3167,25 @@ export class TabulaKeyboard {
                 this._dragStageId = 0;
             }
             this._dragFinish = null;
+            const mon = Main.layoutManager.primaryMonitor;
+            const pinch = this._floatingPinch;
+            this._floatingPinch = null;
+            if (isDragging && mon) {
+                const [x, y] = this.actor.get_position();
+                if (commit && (pinch || x !== actorStartX || y !== actorStartY))
+                    this._settings.set_value('floating-position', new GLib.Variant('(ii)',
+                        [Math.round(x - mon.x), Math.round(y - mon.y)]));
+                else if (!commit)
+                    this.actor.set_position(actorStartX, actorStartY);
+                if (pinch) {
+                    if (commit && pinch.width !== pinchStart.width)
+                        this._settings.set_int('width-percent', pinch.width);
+                    if (commit && pinch.height !== pinchStart.height)
+                        this._commitHeight(pinch.height);
+                    else
+                        this._applyGeometry();
+                }
+            }
             if (isResizing) {
                 isResizing = false;
                 if (commit)
@@ -3168,16 +3196,68 @@ export class TabulaKeyboard {
                 }
             }
             isDragging = false;
+            first = second = pinchStart = pinchDevice = null;
         };
 
         const onCaptured = ev => {
             const T = Clutter.EventType;
             const type = ev.type();
             if (isTouch) {
+                if (ev.get_source_device() !== pinchDevice)
+                    return Clutter.EVENT_PROPAGATE;
+                if (isDragging && type === T.TOUCH_BEGIN && !pinchStart) {
+                    const point = ev.get_coords();
+                    const [hit, x, y] = this.actor.transform_stage_point(...point);
+                    const mon = Main.layoutManager.primaryMonitor;
+                    if (mon && hit && x >= 0 && x < this.actor.width && y >= 0 && y < this.actor.height) {
+                        // The first finger must start on the grip, so two-thumb typing never starts a pinch.
+                        const midX = (first[0] + point[0]) / 2;
+                        const midY = (first[1] + point[1]) / 2;
+                        pinchStart = {
+                            width: this._settings.get_int('width-percent') || 80,
+                            height: this._getHeightPercent(mon),
+                            u: (midX - this.actor.x) / this.actor.width,
+                            v: (midY - this.actor.y) / this.actor.height,
+                            span: Math.max(1, Math.hypot(first[0] - point[0], first[1] - point[1])),
+                            other: seqOf(ev),
+                            remaining: 2,
+                            cancelled: false,
+                        };
+                        second = point;
+                        return Clutter.EVENT_STOP;
+                    }
+                }
                 if (type !== T.TOUCH_UPDATE && type !== T.TOUCH_END && type !== T.TOUCH_CANCEL)
                     return Clutter.EVENT_PROPAGATE;
                 const [sq, sl] = seqOf(ev);
                 const same = (slot !== null && sl !== null) ? sl === slot : sq === seq;
+                if (pinchStart) {
+                    const [otherSeq, otherSlot] = pinchStart.other;
+                    const other = otherSlot !== null && sl !== null ? sl === otherSlot : sq === otherSeq;
+                    if (!same && !other)
+                        return Clutter.EVENT_PROPAGATE;
+                    if (type !== T.TOUCH_UPDATE) {
+                        pinchStart.cancelled ||= type === T.TOUCH_CANCEL;
+                        if (--pinchStart.remaining === 0)
+                            finish(!pinchStart.cancelled);
+                    } else if (pinchStart.remaining === 2) {
+                        if (same)
+                            first = ev.get_coords();
+                        else
+                            second = ev.get_coords();
+                        const scale = Math.hypot(first[0] - second[0], first[1] - second[1]) / pinchStart.span;
+                        this._floatingPinch = {
+                            width: Math.max(40, Math.min(100, Math.round(pinchStart.width * scale))),
+                            height: Math.max(MIN_PCT, Math.min(MAX_PCT, Math.round(pinchStart.height * scale))),
+                            x: (first[0] + second[0]) / 2,
+                            y: (first[1] + second[1]) / 2,
+                            u: pinchStart.u,
+                            v: pinchStart.v,
+                        };
+                        this._applyGeometry();
+                    }
+                    return Clutter.EVENT_STOP;
+                }
                 if (!same)
                     return Clutter.EVENT_PROPAGATE;
                 if (type === T.TOUCH_UPDATE)
@@ -3213,6 +3293,8 @@ export class TabulaKeyboard {
             dragStartY = y;
             isTouch = type === Clutter.EventType.TOUCH_BEGIN;
             [seq, slot] = seqOf(event);
+            first = [x, y];
+            pinchDevice = isTouch ? event.get_source_device() : null;
             if (this._isDocked) {
                 // Docked: dragging the bar up/down resizes the keyboard height
                 const monitor = Main.layoutManager.primaryMonitor;
@@ -3263,8 +3345,9 @@ export class TabulaKeyboard {
         const isCenteredKeysInStrip = this._settings.get_boolean('full-strip-centered-keys');
         this._updateHeaderButtons();
 
-        const widthPercent = this._settings.get_int('width-percent') || 80;
-        const heightPercent = this._getHeightPercent(monitor);
+        const pinch = this._isDocked ? null : this._floatingPinch;
+        const widthPercent = pinch?.width ?? (this._settings.get_int('width-percent') || 80);
+        const heightPercent = pinch?.height ?? this._getHeightPercent(monitor);
         const gapX = this._settings.get_int('key-gap-x') || 4;
         const gapY = this._settings.get_int('key-gap-y') || 4;
         const numGap = this._settings.get_int('number-row-gap') || 8;
@@ -3318,7 +3401,16 @@ export class TabulaKeyboard {
                 this.actor.remove_style_class_name('tabula-osk-floating');
             }
         } else {
-            posY = monitor.y + Math.round(monitor.height - actualH - 50);
+            const [x, y] = this._settings.get_value('floating-position').deepUnpack();
+            if (pinch) {
+                [posX, posY] = this._clampFloatingPosition(monitor, targetW, actualH,
+                    Math.round(pinch.x - pinch.u * targetW - monitor.x),
+                    Math.round(pinch.y - pinch.v * actualH - monitor.y));
+            } else if (x >= 0 && y >= 0) {
+                [posX, posY] = this._clampFloatingPosition(monitor, targetW, actualH, x, y);
+            } else {
+                posY = monitor.y + Math.round(monitor.height - actualH - 50);
+            }
             this.actor.add_style_class_name('tabula-osk-floating');
             this.actor.remove_style_class_name('tabula-osk-full-strip');
         }
@@ -5271,6 +5363,8 @@ export class TabulaKeyboard {
 
         for (const k of keys) {
             const id = this._settings.connect(`changed::${k}`, () => {
+                if (k === 'dock-bottom' && this._dragFinish)
+                    this._dragFinish(false);
                 this._updateLabels();
                 this._applyGeometry();
             });

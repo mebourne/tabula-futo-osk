@@ -134,6 +134,7 @@ The sensitivity of both gestures can be set in pixels per character.
 
 ### Showing and hiding
 * **Opens automatically** when a text field gets focus and closes when you leave it. The stock GNOME keyboard is blocked while this is on.
+* **Move and resize in floating mode:** drag the top grip to move the keyboard. Start one finger on the grip and put a second finger anywhere on the keyboard, then pinch or spread to resize, or move both fingers together to reposition it. Tabula remembers the floating position and saves the size to the existing width and height settings.
 * **Swipe up from the bottom edge** of the primary display to reveal the keyboard, in either docked or floating mode.
   It follows your finger until GNOME accepts the gesture, then slides into its usual position. An incomplete gesture
   slides back out without reserving screen space. Edge reveal is a manual open, so it also works with automatic opening

@@ -73,6 +73,10 @@
       <default>true</default>
       <summary>Dock keyboard to bottom of screen</summary>
     </key>
+    <key name="floating-position" type="(ii)">
+      <default>(-1, -1)</default>
+      <summary>Last dragged floating position relative to the primary monitor</summary>
+    </key>
     <key name="dock-full-strip" type="b">
       <default>false</default>
       <summary>Cover entire bottom of screen and push/resize windows above (strut mode)</summary>
