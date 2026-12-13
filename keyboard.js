@@ -13,6 +13,7 @@ import * as TL from './textlogic.js';
 import { SpellChecker } from './spell.js';
 import { SwipeDecoder } from './swipe.js';
 import { EmojiPanel } from './emoji.js';
+import { FutoPipe, futoArgs } from './futo.js';
 
 // How long a copied text is offered as a paste button (µs)
 const CLIP_TTL_US = 3 * 60 * 1000 * 1000;
@@ -469,6 +470,9 @@ export class TabulaKeyboard {
 
         // Typing assistance (long-press, auto-capitalization, double-space period, autocorrect)
         this._keySeq = 0;            // bumped on every key press and cursor move
+        this._editEpoch = 0;
+        this._swGeometryEpoch = 0;
+        this._futoRetryAt = 0;
         this._typed = null;          // text typed since the cursor was last moved (null = unknown)
         this._autoShift = false;     // Shift was turned on by auto-capitalization
         this._shiftSent = false;     // Shift is physically held for the current key
@@ -507,6 +511,8 @@ export class TabulaKeyboard {
         });
 
         this._focusNotifyId = global.stage.connect('notify::key-focus', () => {
+            this._invalidateRecognition();
+            this._swLast = null;
             if (this.isOpen && this.actor && this.actor.get_parent()) {
                 this.actor.get_parent().set_child_above_sibling(this.actor, null);
             }
@@ -516,7 +522,25 @@ export class TabulaKeyboard {
         });
 
         // Auto-capitalization follows the real text when the app reports it
-        this._surroundingId = Main.inputMethod.connect('surrounding-text-set', () => this._acUpdate());
+        this._surroundingId = Main.inputMethod.connect('surrounding-text-set', () => {
+            this._invalidateRecognition();
+            this._acUpdate();
+        });
+        this._recognitionSignals = [
+            [global.display, 'notify::focus-window'],
+            [Main.inputMethod, 'notify::content-purpose'],
+            [Main.inputMethod, 'notify::content-hints'],
+            [Main.inputMethod, 'cursor-location-changed'],
+            [getInputSourceManager(), 'current-source-changed'],
+            [Main.overview, 'showing'],
+            [Main.sessionMode, 'updated'],
+        ].map(([object, signal]) => [object, object.connect(signal, () => {
+            this._invalidateRecognition();
+            if (signal !== 'cursor-location-changed')
+                this._swLast = null;
+            if (Main.sessionMode.isLocked)
+                this._stopFutoSwipe();
+        })]);
 
         this._applyTheme();
     }
@@ -1648,6 +1672,7 @@ export class TabulaKeyboard {
             keyDef = { ...keyDef, code: this._splitCode(btn, keyDef, event) };
             btn._splitDef = keyDef;
         }
+        this._finishPendingSwipe();
         this._keySeq++;
         btn._down = true;
         btn.add_style_pseudo_class('pressed');
@@ -1768,8 +1793,7 @@ export class TabulaKeyboard {
 
         // Backspace right after a swipe: the whole swiped word goes
         if (keyDef.type === 'backspace' && this._swLast && this._swLast.seq === this._keySeq - 1 &&
-            this._swUndoFits()) {
-            this._swUndo(btn);
+            this._swUndoFits() && this._swUndo(btn)) {
             return;
         }
 
@@ -1878,12 +1902,29 @@ export class TabulaKeyboard {
     }
 
     _swBegin(btn, event) {
+        this._startFutoSwipe();
         const [x, y] = event.get_coords();
-        this._sw = { pts: [[x, y]], x0: x, y0: y, kw: btn._keyW || btn.width || 60, area: null };
+        this._sw = {
+            pts: [[x, y]], timed: [[x, y, 0]], start: this._eventTime(event),
+            epoch: this._editEpoch, geometry: this._swGeometryEpoch,
+            x0: x, y0: y, kw: btn._keyW || btn.width || 60, area: null,
+        };
+    }
+
+    _swAddTimed(sw, x, y, event) {
+        // Keep actual samples, including tiny movements and the final pause before release.
+        if (!sw.timed)
+            return;
+        const stamp = this._eventTime(event);
+        const t = (stamp - sw.start) >>> 0;
+        if (sw.timed.length >= 2048 || !stamp || !sw.start || t > 10000 || t < sw.timed.at(-1)[2])
+            sw.timed = null;
+        else
+            sw.timed.push([x, y, t]);
     }
 
     // true when the motion belongs to a swipe (started or running)
-    _swMotion(x, y) {
+    _swMotion(x, y, event) {
         const sw = this._sw;
         const g = this._activeGesture;
         if (g === 'longpress' && this._lp && this._lp.popup) {
@@ -1892,6 +1933,7 @@ export class TabulaKeyboard {
         }
         if (g !== 'swipe' && g !== 'longpress' && g !== 'letter')
             return false;
+        this._swAddTimed(sw, x, y, event);
         const [lx, ly] = sw.pts[sw.pts.length - 1];
         if (Math.hypot(x - lx, y - ly) >= 2)
             sw.pts.push([x, y]);
@@ -1982,6 +2024,7 @@ export class TabulaKeyboard {
             keys.push({ ch: def.label.toLowerCase(), x: x - ox + w / 2, y: y - oy + h / 2, w, h });
         }
         this._swOrigin = [ox ?? 0, oy];
+        this._swKeys = keys;
         const sig = keys.map(k => `${k.ch}${Math.round(k.x)},${Math.round(k.y)},${Math.round(k.w)},${Math.round(k.h)}`).join(';');
         if (sig !== this._swKeySig) {
             this._swDecoder.setKeys(keys);
@@ -1990,14 +2033,135 @@ export class TabulaKeyboard {
     }
 
     _swFinish(sw) {
-        if (!sw || !this._swDecoder)
+        if (!sw || !this._swDecoder || (sw.epoch !== undefined && sw.epoch !== this._editEpoch) ||
+            (sw.geometry !== undefined && sw.geometry !== this._swGeometryEpoch) ||
+            Main.sessionMode.isLocked || !this._fieldTypeAllowed())
             return;
         this._keySeq++;
         this._swEnsureDecoder();
         const [ox, oy] = this._swOrigin;
         const pts = sw.pts.map(([x, y]) => [x - ox, y - oy]);
-        const before = this._nwContextText();
+        const request = this._futoSwipeRequest(sw, ox, oy);
+        const before = request ? this._surroundingBefore() : this._nwContextText();
         const ctx = before !== null ? TL.predictionContext(before) : null;
+        if (request) {
+            const context = (before ?? '').slice(-1024).toLowerCase().match(/[a-z]+(?:['’][a-z]+)*/g) ?? [];
+            const id = this._keySeq;
+            const pending = { id, epoch: this._editEpoch, geometry: this._swGeometryEpoch,
+                focus: Main.inputMethod.currentFocus, window: global.display.focus_window, pts, before, ctx };
+            if (this._futoSwipe.send({ id, ...request, context: context.slice(-12) })) {
+                this._pendingSwipe = pending;
+                this._oneShot(150, () => {
+                    if (this._pendingSwipe?.id === id)
+                        this._finishPendingSwipe(null, true);
+                });
+                return;
+            }
+        }
+        this._swCommit(this._swBuiltin(pts, ctx), before, ctx);
+    }
+
+    _canCommitRecognition() {
+        const im = Main.inputMethod;
+        return !Main.sessionMode.isLocked && !this._focusInShell() && this._fieldTypeAllowed() &&
+            !!global.display.focus_window && !!im.currentFocus && this._surroundingBefore() !== null &&
+            !im.hasPreedit?.() && getInputSourceManager().currentSource?.type !== 'ibus' && !this._tbOn();
+    }
+
+    _invalidateRecognition() {
+        this._editEpoch++;
+        this._pendingSwipe = null;
+    }
+
+    _futoSwipeRequest(sw, ox, oy) {
+        if (!this._futoSwipeReady || !this._settings.get_boolean('futo-swipe') ||
+            !this._canCommitRecognition() || !sw.timed || sw.timed.length < 3 ||
+            sw.timed.at(-1)[2] === 0 || !['us', 'phone'].includes(this._currentLayoutKey))
+            return null;
+        const keys = this._swKeys;
+        if (keys.length !== 26 || keys.map(k => k.ch).sort().join('') !== 'abcdefghijklmnopqrstuvwxyz')
+            return null;
+        const left = Math.min(...keys.map(k => k.x - k.w / 2));
+        const top = Math.min(...keys.map(k => k.y - k.h / 2));
+        const width = Math.max(...keys.map(k => k.x + k.w / 2)) - left;
+        const height = Math.max(...keys.map(k => k.y + k.h / 2)) - top;
+        if (!(width > 0 && height > 0))
+            return null;
+        return {
+            keys: keys.map(k => ({ ch: k.ch, x: (k.x - left) / width, y: (k.y - top) / height,
+                w: k.w / width, h: k.h / height })),
+            points: sw.timed.map(([x, y, t]) => [(x - ox - left) / width, (y - oy - top) / height, t]),
+        };
+    }
+
+    _startFutoSwipe() {
+        if (this._futoSwipe || !this.isOpen || Main.sessionMode.isLocked || !this._swOn() ||
+            !this._settings.get_boolean('futo-swipe') || GLib.get_monotonic_time() < this._futoRetryAt)
+            return;
+        const args = futoArgs('swipe');
+        if (!args)
+            return;
+        try {
+            const pipe = new FutoPipe(args, msg => {
+                if (!this._futoSwipeReady && msg.version === 1 && msg.event === 'ready') {
+                    this._futoSwipeReady = true;
+                } else if (this._futoSwipeReady && Number.isSafeInteger(msg.id)) {
+                    if (msg.id !== this._pendingSwipe?.id)
+                        return; // cancelled by an intervening edit or an earlier fallback
+                    const words = msg.words;
+                    const valid = Array.isArray(words) && words.length <= 4 &&
+                        words.every(w => typeof w === 'string' && /^[\p{L}’'-]{1,80}$/u.test(w));
+                    this._finishPendingSwipe(valid ? words : null, !valid && msg.error !== true);
+                } else {
+                    this._finishPendingSwipe(null, true);
+                }
+            }, () => this._finishPendingSwipe(null, true));
+            this._futoSwipe = pipe;
+            this._oneShot(5000, () => {
+                if (this._futoSwipe === pipe && !this._futoSwipeReady)
+                    this._finishPendingSwipe(null, true);
+            });
+        } catch (e) {
+            this._futoRetryAt = GLib.get_monotonic_time() + 10_000_000;
+        }
+    }
+
+    _stopFutoSwipe() {
+        this._futoSwipe?.close();
+        this._futoSwipe = null;
+        this._futoSwipeReady = false;
+    }
+
+    _finishPendingSwipe(words = null, failed = false) {
+        const pending = this._pendingSwipe;
+        this._pendingSwipe = null;
+        if (failed) {
+            this._stopFutoSwipe();
+            this._futoRetryAt = GLib.get_monotonic_time() + 10_000_000;
+        }
+        if (!pending || !this.isOpen || this._destroyed || !this._swOn() ||
+            pending.id !== this._keySeq || pending.epoch !== this._editEpoch ||
+            pending.geometry !== this._swGeometryEpoch || pending.window !== global.display.focus_window ||
+            pending.focus !== Main.inputMethod.currentFocus || !this._canCommitRecognition())
+            return;
+        // A quick following tap finishes this word locally before sending any key events.
+        this._swCommit(words?.length ? words : this._swBuiltin(pending.pts, pending.ctx),
+            pending.before, pending.ctx);
+    }
+
+    _swEditCommitted(tail, replacement) {
+        const im = Main.inputMethod;
+        const [, cursor, anchor] = im.getSurroundingText();
+        if (!this._canCommitRecognition() || cursor !== anchor || !this._surroundingBefore()?.endsWith(tail))
+            return false;
+        const length = Array.from(tail).length;
+        im.delete_surrounding(-length, length);
+        if (replacement)
+            im.commit(replacement);
+        return true;
+    }
+
+    _swBuiltin(pts, ctx) {
         // Words the next-word list expects here get a small push
         let bonus = null;
         if (ctx && this._nwReady && this._nw) {
@@ -2010,7 +2174,7 @@ export class TabulaKeyboard {
         }
         const all = this._swDecoder.decode(pts, 12, bonus);
         if (!all.length)
-            return;
+            return [];
         // Best word plus three alternatives; one of them starts on another key, in case
         // the swipe began on a neighbour of the letter that was meant
         const res = all.slice(0, 4);
@@ -2021,13 +2185,23 @@ export class TabulaKeyboard {
                 res.splice(Math.min(3, res.length), 1, other);
             }
         }
-        const cased = res.map(r => this._swCase(r.word, ctx));
+        return res.map(r => r.word);
+    }
+
+    _swCommit(words, before, ctx) {
+        if (!words.length)
+            return;
+        const cased = words.map(word => this._swCase(word, ctx));
         // A space first when the swipe follows a word or punctuation
         const prefix = (before && /[\p{L}\p{N}.,!?;:)\]}]$/u.test(before)) ? ' ' : '';
         const word = cased[0];
-        this._swType(0, prefix + word + ' ');
+        const viaCommit = this._settings.get_boolean('futo-swipe') && this._canCommitRecognition();
+        if (viaCommit)
+            Main.inputMethod.commit(prefix + word + ' ');
+        else
+            this._swType(0, prefix + word + ' ');
         this._swAfterCommit(before, ctx, prefix, word);
-        this._swLast = { word, alts: cased.slice(1), seq: this._keySeq, before, ctx, prefix };
+        this._swLast = { word, alts: cased.slice(1), seq: this._keySeq, before, ctx, prefix, viaCommit };
         this._tsRefresh();
     }
 
@@ -2104,9 +2278,12 @@ export class TabulaKeyboard {
     // Backspace after a swipe: delete the word and its space, forget the word pair
     _swUndo(btn) {
         const l = this._swLast;
+        if (l.viaCommit && !this._swEditCommitted(l.word + ' ', ''))
+            return false;
         this._swLast = null;
         this._swUndoBtn = btn;
-        this._swType(Array.from(l.word).length + 1, '');
+        if (!l.viaCommit)
+            this._swType(Array.from(l.word).length + 1, '');
         if (l.ctx && this._nwReady)
             this._nwLearn(l.ctx, l.word.toLowerCase(), -1);
         this._nwLast = null;
@@ -2117,13 +2294,12 @@ export class TabulaKeyboard {
         this._lastSpaceSeq = -1;
         this._acUpdate();
         this._tsRefresh();
+        return true;
     }
 
     // An alternative from the bar replaces the swiped word
-    _swReplace(alt) {
+    async _swReplace(alt) {
         const l = this._swLast;
-        this._swLast = null;
-        this._keySeq++;
         // Same capitalization as the word it replaces
         const first = l.word.charAt(0);
         let w = alt;
@@ -2131,7 +2307,25 @@ export class TabulaKeyboard {
             w = alt.toUpperCase();
         else if (first !== first.toLowerCase())
             w = alt.charAt(0).toUpperCase() + alt.slice(1);
-        this._swType(Array.from(l.word).length + 1, w + ' ');
+        if (l.viaCommit && !this._swEditCommitted(l.word + ' ', w + ' ')) {
+            if (l.before === null || this._surroundingBefore() !== l.before)
+                return;
+            const im = Main.inputMethod;
+            const focus = im.currentFocus;
+            const window = global.display.focus_window;
+            const expected = l.before + l.prefix + l.word + ' ';
+            // A busy client can still report the pre-swipe text when the alternatives appear.
+            // Wait only for this exact commit, never for an unrelated edit that happens to share its suffix.
+            const before = await this._freshSurrounding(450, l.before);
+            if (this._swLast !== l || this._keySeq !== l.seq || !this.isOpen || this._destroyed ||
+                im.currentFocus !== focus || global.display.focus_window !== window ||
+                before !== expected || !this._swEditCommitted(l.word + ' ', w + ' '))
+                return;
+        }
+        this._swLast = null;
+        this._keySeq++;
+        if (!l.viaCommit)
+            this._swType(Array.from(l.word).length + 1, w + ' ');
         if (l.ctx && this._nwReady) {
             const low = l.word.toLowerCase();
             this._nwLearn(l.ctx, low, -1);
@@ -2345,7 +2539,7 @@ export class TabulaKeyboard {
 
         const [currentX, currentY] = event.get_coords();
 
-        if (this._sw && this._swMotion(currentX, currentY))
+        if (this._sw && this._swMotion(currentX, currentY, event))
             return;
 
         if (this._activeGesture === 'longpress') {
@@ -2444,6 +2638,7 @@ export class TabulaKeyboard {
             try {
                 const [x, y] = event.get_coords();
                 sw.pts.push([x, y]);
+                this._swAddTimed(sw, x, y, event);
             } catch (e) {}
             this._swFinish(sw);
             return;
@@ -3367,6 +3562,8 @@ export class TabulaKeyboard {
     _applyGeometry() {
         const monitor = Main.layoutManager.primaryMonitor;
         if (!monitor) return;
+        this._swGeometryEpoch++;
+        this._pendingSwipe = null;
 
         this._isDocked = this._settings.get_boolean('dock-bottom');
         this._dockFullStrip = this._settings.get_boolean('dock-full-strip');
@@ -4274,10 +4471,17 @@ export class TabulaKeyboard {
         // A tap anywhere outside the keyboard may move the cursor
         this._tsStageId = global.stage.connect('captured-event', (stage, ev) => {
             const t = ev.type();
+            if (t === Clutter.EventType.KEY_PRESS) {
+                if (this._pendingSwipe || this._sw)
+                    this._invalidateRecognition();
+                this._swLast = null;
+            }
             if (t === Clutter.EventType.BUTTON_PRESS || t === Clutter.EventType.TOUCH_BEGIN) {
                 const src = ev.get_source();
-                if (this.actor && src && !this.actor.contains(src))
+                if (this.actor && src && !this.actor.contains(src)) {
+                    this._invalidateRecognition();
                     this._tsUnknown();
+                }
             }
             return Clutter.EVENT_PROPAGATE;
         });
@@ -5054,8 +5258,8 @@ export class TabulaKeyboard {
         }
     }
 
-    // Ask the app for its current text and wait briefly for the answer
-    _freshSurrounding(timeoutMs = 150) {
+    // Ask the app for its current text, optionally ignoring echoes of a known stale value
+    _freshSurrounding(timeoutMs = 150, unchanged = undefined) {
         const im = Main.inputMethod;
         if (!im.currentFocus)
             return Promise.resolve(null);
@@ -5075,7 +5279,10 @@ export class TabulaKeyboard {
                 resolve(this._destroyed ? null : this._surroundingBefore());
             };
             this._waiters.add(finish);
-            sigId = im.connect('surrounding-text-set', finish);
+            sigId = im.connect('surrounding-text-set', () => {
+                if (unchanged === undefined || this._surroundingBefore() !== unchanged)
+                    finish();
+            });
             timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
                 timer = 0;
                 finish();
@@ -5389,6 +5596,13 @@ export class TabulaKeyboard {
             this._updateModifierUI();
             this._updateLabels();
         }));
+        for (const key of ['swipe-typing', 'futo-swipe']) {
+            this._settingsSignals.push(this._settings.connect(`changed::${key}`, () => {
+                this._pendingSwipe = null;
+                this._stopFutoSwipe();
+                this._startFutoSwipe();
+            }));
+        }
         const keys = [
             'width-percent',
             'height-percent',
@@ -5516,6 +5730,7 @@ export class TabulaKeyboard {
         this._clipSync();
         this._tsOnOpen();
         this.actor.show();
+        this._startFutoSwipe();
         if (!this.revealing) {
             this.actor.translation_y = 0;
             this.actor.opacity = 255;
@@ -5553,6 +5768,7 @@ export class TabulaKeyboard {
     }
 
     close() {
+        this._invalidateRecognition();
         this.actor.remove_all_transitions();
         this.revealing = false;
         this.actor.translation_y = 0;
@@ -5618,6 +5834,9 @@ export class TabulaKeyboard {
 
     destroy() {
         this._destroyed = true;
+        this._stopFutoSwipe();
+        for (const [object, id] of this._recognitionSignals)
+            object.disconnect(id);
         this.actor.remove_all_transitions();
         this._clipDestroy();
         this._emojiDrop();

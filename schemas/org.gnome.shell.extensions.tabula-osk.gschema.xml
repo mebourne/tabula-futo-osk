@@ -158,6 +158,10 @@
       <default>false</default>
       <summary>Slide across the letters to type a word (English)</summary>
     </key>
+    <key name="futo-swipe" type="b">
+      <default>false</default>
+      <summary>Prefer FUTO Swipe when the optional helper is installed</summary>
+    </key>
     <key name="clipboard-chip" type="b">
       <default>true</default>
       <summary>Offer recently copied text as a paste button in the suggestion bar</summary>

@@ -246,6 +246,9 @@ export default class TabulaOskPreferences extends ExtensionPreferences {
             _('Swipe typing'),
             _('Slide across the letters to type a word'),
             _('Start on the first letter, pass over the others and lift your finger: the word is typed with a space after it. Other guesses appear in the suggestion bar; tap one to swap it in. English words only. A short tap or a hold works as before.')));
+        smartGroup.add(switchRow(settings, 'futo-swipe',
+            _('Powered by FUTO Swipe'),
+            _('Prefer the separately installed FUTO helper for English swipe typing')));
 
         smartGroup.add(switchRow(settings, 'clipboard-chip',
             _('Paste button'),
