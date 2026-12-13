@@ -276,6 +276,14 @@
     color: rgba(255, 255, 255, 0.75);
 }
 
+.tabula-osk-space-settings-icon {
+    color: #858585;
+}
+
+.tabula-osk-light .tabula-osk-space-settings-icon {
+    color: #767676;
+}
+
 .tabula-osk-lp-popup {
     background-color: #2d2d33;
     border: 1px solid rgba(255, 255, 255, 0.22);

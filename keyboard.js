@@ -614,16 +614,6 @@ export class TabulaKeyboard {
             y_align: Clutter.ActorAlign.CENTER,
         });
 
-        // Preferenze
-        const prefsBtn = new St.Button({
-            label: '[Cfg]',
-            style_class: 'tabula-osk-header-btn',
-            reactive: true,
-            can_focus: false,
-        });
-        prefsBtn.connect('clicked', () => this._extension.openPreferences());
-        rightBtns.add_child(prefsBtn);
-
         // Dock toggle button
         this._dockToggleBtn = new St.Button({
             label: this._isDocked ? '[Dock]' : '[Float]',
@@ -683,7 +673,7 @@ export class TabulaKeyboard {
         closeBtn.connect('clicked', () => this.close());
         rightBtns.add_child(closeBtn);
 
-        this._headerBtns = [this._layoutLabel, prefsBtn, this._dockToggleBtn, this._widthToggleBtn, closeBtn];
+        this._headerBtns = [this._layoutLabel, this._dockToggleBtn, this._widthToggleBtn, closeBtn];
 
         this._headerRow.add_child(rightBtns);
         this.actor.add_child(this._header);
@@ -1418,6 +1408,13 @@ export class TabulaKeyboard {
             btn.add_style_class_name('tabula-osk-arrow');
         } else if (keyDef.type === 'space') {
             btn.add_style_class_name('tabula-osk-space');
+            btn.accessible_name = 'Space. Hold the left end for keyboard settings';
+            btn._settingsIcon = new St.Icon({
+                icon_name: 'emblem-system-symbolic',
+                style_class: 'tabula-osk-space-settings-icon',
+                reactive: false,
+            });
+            this._overlay.add_child(btn._settingsIcon);
             this._spaceButton = btn;
         } else if (keyDef.type === 'backspace') {
             this._backspaceButton = btn;
@@ -2247,6 +2244,10 @@ export class TabulaKeyboard {
             });
         } else if (type === 'space') {
             this._spaceStartX = x;
+            this._spaceStartY = y;
+            this._spaceStartTime = this._eventTime(event);
+            const [hit, localX, localY] = btn.transform_stage_point(x, y);
+            this._spacePrefsHold = hit && localX >= 0 && localX < btn.width / 4 && localY >= 0 && localY < btn.height;
             this._spaceDrifting = false;
             this._currentSpaceStep = 0;
         } else if (type === 'backspace') {
@@ -2504,8 +2505,17 @@ export class TabulaKeyboard {
                 this._tsUnknown();
                 btn.label = btn._keyDef?.label || 'Space';
                 this._updateKeyStyle(btn, false);
-            } else {
-                this._onSpaceTap();
+            } else if (event.type() !== Clutter.EventType.TOUCH_CANCEL) {
+                const [x, y] = event.get_coords();
+                const elapsed = (this._eventTime(event) - this._spaceStartTime) >>> 0;
+                if (this._spacePrefsHold && !Main.sessionMode.isLocked &&
+                    Math.hypot(x - this._spaceStartX, y - this._spaceStartY) <= 8 &&
+                    elapsed >= this._settings.get_int('long-press-delay')) {
+                    this.close();
+                    this._extension.openPreferences();
+                } else {
+                    this._onSpaceTap();
+                }
             }
             return;
         }
@@ -3558,6 +3568,15 @@ export class TabulaKeyboard {
                         hint.set_size(hw, hh);
                         hint.set_position(row.xs[i] + Math.round(kw * 0.08), row.top + 2);
                         hint.set_style(`font-family: "${this._fontFamilyCss || this._computeFontFamily()}"; font-size: ${hfs}px; text-align: left;`);
+                    }
+                    if (btn._settingsIcon) {
+                        const icon = btn._settingsIcon;
+                        const hotWidth = kw / 4;
+                        const size = Math.min(16, Math.floor(hotWidth));
+                        icon.visible = !Main.sessionMode.isLocked;
+                        icon.icon_size = size;
+                        icon.set_position(row.xs[i] + Math.round((hotWidth - size) / 2),
+                            row.top + Math.round((keyHeight - size) / 2));
                     }
                 }
             }

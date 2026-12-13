@@ -103,7 +103,7 @@ and the *Atkinson Hyperlegible Next* font for the default key labels. If that fo
 The sensitivity of both gestures can be set in pixels per character.
 
 ### Smart typing
-* **Word suggestions:** shown in the top row of the keyboard, between the layout button and the Cfg/Dock/Width/Close buttons: three completions, the best one in the middle.
+* **Word suggestions:** shown in the top row of the keyboard, between the layout button and the Dock/Width/Close buttons: three completions, the best one in the middle. Hold the marked left end of Space without dragging, then release to hide the keyboard and open settings.
   The keyboard learns new words as you type. Learned words stay on your computer, in `~/.config/tabula-osk/`.
   Backspace to the end of an existing word and pause: the suggestions continue from what is left of it (also with Typing Booster).
 * **Next-word prediction:** after a space, or at the start of a sentence, the bar offers the likely next word. It learns the word pairs you type (stored only in `~/.config/tabula-osk/learned-pairs.json`), also uses the pairs Typing Booster has learned, and starts from a small built-in list.

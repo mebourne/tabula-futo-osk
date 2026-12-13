@@ -668,13 +668,22 @@ export default class TabulaOskExtension extends Extension {
         } catch (err) {}
     }
 
+    _ownPreferencesFocused() {
+        const window = global.display.focus_window;
+        // GNOME hosts every extension's preferences in the same app, titled with the extension name.
+        return window?.wm_class === 'org.gnome.Shell.Extensions' && window.title === this.metadata.name;
+    }
+
     _textFieldFocused() {
-        try {
-            if (Main.inputMethod && Main.inputMethod.currentFocus)
-                return true;
-        } catch (err) {}
         const f = global.stage.key_focus;
-        return !!(f && f instanceof Clutter.Text && f.editable);
+        if (f instanceof Clutter.Text && f.editable)
+            return true;
+        if (this._ownPreferencesFocused())
+            return false;
+        try {
+            return !!Main.inputMethod?.currentFocus;
+        } catch (err) {}
+        return false;
     }
 
     _pollTextFocus() {
@@ -684,8 +693,9 @@ export default class TabulaOskExtension extends Extension {
         this._setStockKeyboard(inDialog);
         if (inDialog && this.keyboard.revealing)
             this._cancelEdgeReveal();
-        if (inDialog && this.keyboard.isOpen) {
-            this.keyboard.close();
+        if (inDialog || (this._autoOpened && this._ownPreferencesFocused())) {
+            if (this.keyboard.isOpen)
+                this.keyboard.close();
             this._autoOpened = false;
         }
         if (this.keyboard.revealing)
