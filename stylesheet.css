@@ -634,7 +634,28 @@
     background-color: rgba(128, 128, 128, 0.35);
 }
 
-/* Paste button in the suggestion bar */
-.tabula-osk-clip-chip:active {
-    background-color: rgba(128, 128, 128, 0.45);
+/* Clipboard panel replaces the typing rows without moving the toolbar. */
+.tabula-osk-clip-panel {
+    spacing: 6px;
+    color: #e6e6eb;
+}
+
+.tabula-osk-light .tabula-osk-clip-panel {
+    color: #1f1f1f;
+}
+
+.tabula-osk-clip-bar {
+    padding: 2px 4px;
+    font-weight: bold;
+}
+
+.tabula-osk-clip-list {
+    padding: 0 4px 4px;
+}
+
+.tabula-osk-key.tabula-osk-clip-item,
+.tabula-osk-key.tabula-osk-clip-paste {
+    min-height: 32px;
+    padding: 0 12px;
+    font-size: 15px;
 }

@@ -254,9 +254,9 @@ export default class TabulaOskPreferences extends ExtensionPreferences {
             _('Show a microphone button; requires the separate helper and model')));
 
         smartGroup.add(switchRow(settings, 'clipboard-chip',
-            _('Paste button'),
-            _('Offer text you just copied at the left of the suggestion bar'),
-            _('For three minutes after you copy some text, a button with its first words appears beside the suggestions; tap it to paste. The text is only kept in memory, is never shown on the lock screen, and passwords copied from a password manager are ignored.')));
+            _('Clipboard button'),
+            _('Paste the current clipboard or pick from the last five text clips'),
+            _('History is kept in memory for three minutes and cleared on lock. Text marked private by a password manager is not added to history.')));
 
         const keysGroup = suggestGroup;
 

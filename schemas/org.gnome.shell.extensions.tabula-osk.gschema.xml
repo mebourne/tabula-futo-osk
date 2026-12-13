@@ -168,7 +168,7 @@
     </key>
     <key name="clipboard-chip" type="b">
       <default>true</default>
-      <summary>Offer recently copied text as a paste button in the suggestion bar</summary>
+      <summary>Show the clipboard button and keep a short text history</summary>
     </key>
     <key name="auto-show-blocked-apps" type="as">
       <default>[]</default>

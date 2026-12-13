@@ -16,8 +16,9 @@ import { SwipeDecoder } from './swipe.js';
 import { EmojiPanel } from './emoji.js';
 import { FutoPipe, futoArgs } from './futo.js';
 
-// How long a copied text is offered as a paste button (µs)
+// Clipboard history is short-lived and never written to disk.
 const CLIP_TTL_US = 3 * 60 * 1000 * 1000;
+const CLIP_HISTORY_LIMIT = 5;
 
 // Characters after which a just-typed word is checked by autocorrect
 const AC_TERMINATORS = new Set([' ', '.', ',', '!', '?', ';', ':']);
@@ -539,6 +540,8 @@ export class TabulaKeyboard {
             this._invalidateRecognition();
             if (signal !== 'cursor-location-changed')
                 this._swLast = null;
+            if (signal === 'updated')
+                this._clipSync();
             if (Main.sessionMode.isLocked)
                 this._stopFutoSwipe();
         })]);
@@ -807,6 +810,8 @@ export class TabulaKeyboard {
         this._keysBox.add_child(this._overlay);
         this._voicePanel = this._buildVoicePanel();
         this._keysBox.add_child(this._voicePanel);
+        this._clipPanel = this._clipBuildPanel();
+        this._keysBox.add_child(this._clipPanel);
 
         this._keyActors = [];
         this._shiftButtons = [];
@@ -1568,7 +1573,7 @@ export class TabulaKeyboard {
     }
 
     _deadZonePress(event) {
-        if (this._emojiOpen || this._voicePanel.visible)
+        if (this._emojiOpen || this._voicePanel.visible || this._clipPanel.visible)
             return false;
         const [x, y] = event.get_coords();
         const btn = this._deadZoneKey(x, y);
@@ -4399,9 +4404,7 @@ export class TabulaKeyboard {
     }
 
     // ------------------------------------------------------------------
-    // Paste button: a text copied in the last few minutes is offered at the left of the
-    // suggestion bar. Kept in memory only; never shown on the lock screen, and text that a
-    // password manager marked as secret is ignored.
+    // Paste the system clipboard normally. Keep only recent plain text for picking older clips.
     // ------------------------------------------------------------------
     _clipOn() {
         try {
@@ -4412,16 +4415,17 @@ export class TabulaKeyboard {
     }
 
     _clipBuild() {
-        this._clipChip = new St.Button({
-            label: '',
-            style_class: 'tabula-osk-clip-chip',
-            reactive: true,
-            can_focus: false,
-            visible: false,
-            y_expand: true,
+        this._clipHistory = [];
+        this._clipSerial = 0;
+        this._clipButton = new St.Button({
+            child: new St.Icon({ icon_name: 'edit-paste-symbolic', icon_size: 16 }),
+            accessible_name: 'Clipboard',
+            style_class: 'tabula-osk-header-btn',
+            reactive: true, can_focus: false, visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
         });
-        this._clipChip.connect('clicked', () => this._clipPaste());
-        this._header.insert_child_below(this._clipChip, this._suggestBar);
+        this._clipButton.connect('clicked', () => this._clipShow(!this._clipPanel.visible));
+        this._header.insert_child_below(this._clipButton, this._suggestBar);
         try {
             this._clipSel = global.display.get_selection();
             this._clipSelId = this._clipSel.connect('owner-changed', (sel, type) => {
@@ -4434,72 +4438,126 @@ export class TabulaKeyboard {
         }
     }
 
+    _clipBuildPanel() {
+        const panel = new St.BoxLayout({
+            style_class: 'tabula-osk-clip-panel', orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true, y_expand: true, visible: false,
+        });
+        const bar = new St.BoxLayout({ style_class: 'tabula-osk-clip-bar' });
+        bar.add_child(new St.Label({
+            text: 'Clipboard', x_expand: true, y_align: Clutter.ActorAlign.CENTER,
+        }));
+        const paste = new St.Button({
+            label: 'Paste current', style_class: 'tabula-osk-key tabula-osk-clip-paste tabula-osk-enter',
+        });
+        paste.connect('clicked', () => this._clipPaste());
+        bar.add_child(paste);
+        panel.add_child(bar);
+
+        const scroll = new St.ScrollView({
+            x_expand: true, y_expand: true, reactive: true, overlay_scrollbars: true,
+            hscrollbar_policy: St.PolicyType.NEVER,
+        });
+        const listBox = new St.BoxLayout({ orientation: Clutter.Orientation.VERTICAL });
+        this._clipList = new St.Widget({
+            style_class: 'tabula-osk-clip-list', x_expand: true,
+            layout_manager: new Clutter.GridLayout({ column_homogeneous: true, column_spacing: 6, row_spacing: 6 }),
+        });
+        listBox.add_child(this._clipList);
+        scroll.set_child(listBox);
+        panel.add_child(scroll);
+        return panel;
+    }
+
     _clipChanged() {
-        this._clip = null;
-        const stamp = GLib.get_monotonic_time();
-        this._clipStamp = stamp;
-        let mimes = [];
-        try {
-            mimes = this._clipSel.get_mimetypes(Meta.SelectionType.SELECTION_CLIPBOARD) || [];
-        } catch (e) {}
+        const serial = ++this._clipSerial;
+        const mimes = this._clipSel.get_mimetypes(Meta.SelectionType.SELECTION_CLIPBOARD) ?? [];
         const isText = mimes.some(m => m.startsWith('text/plain') || m === 'UTF8_STRING' || m === 'STRING' || m === 'TEXT');
-        if (!this._clipOn() || !isText || mimes.includes('x-kde-passwordManagerHint')) {
-            this._clipSync();
+        if (!this._clipOn() || Main.sessionMode.isLocked || !isText || mimes.includes('x-kde-passwordManagerHint'))
             return;
-        }
         St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, (cb, text) => {
-            if (this._destroyed || this._clipStamp !== stamp)
+            if (this._destroyed || this._clipSerial !== serial || !this._clipOn() || Main.sessionMode.isLocked)
                 return;
-            if (text && text.trim() && text.length <= 5000)
-                this._clip = { text, t: stamp };
-            this._clipSync();
+            if (text?.trim() && text.length <= 5000) {
+                this._clipHistory = [{ text, t: GLib.get_monotonic_time() },
+                    ...this._clipHistory.filter(clip => clip.text !== text)].slice(0, CLIP_HISTORY_LIMIT);
+                this._clipSync();
+            }
         });
     }
 
-    _clipLabel(text) {
-        const flat = text.replace(/\s+/g, ' ').trim();
-        return '📋 ' + (Array.from(flat).length > 18 ? Array.from(flat).slice(0, 18).join('') + '…' : flat);
+    _clipShow(show) {
+        if (!this._clipPanel || this._clipPanel.visible === show)
+            return;
+        if (show) {
+            if (!this.isOpen || !this._clipButton.visible || this._voicePanel.visible)
+                return;
+            this._emojiShow(false);
+            this._resetGestureStates();
+        }
+        this._clipPanel.visible = show;
+        if (show)
+            this._clipButton.add_style_class_name('active');
+        else
+            this._clipButton.remove_style_class_name('active');
+        this._syncKeyVisibility();
+        this._clipSync();
     }
 
     _clipSync() {
-        const chip = this._clipChip;
-        if (!chip)
-            return;
         if (this._clipTimer) {
             GLib.source_remove(this._clipTimer);
             this._clipTimer = 0;
         }
-        const c = this._clip;
-        const left = c ? CLIP_TTL_US - (GLib.get_monotonic_time() - c.t) : 0;
-        if (c && left <= 0)
-            this._clip = null;
-        const show = !!this._clip && this._clipOn() && !Main.sessionMode.isLocked;
-        chip.visible = show;
-        if (!show)
+        this._clipButton.visible = this._clipOn() && !Main.sessionMode.isLocked;
+        if (!this._clipButton.visible) {
+            this._clipSerial++;
+            this._clipHistory = [];
+            if (this._clipPanel?.visible) {
+                this._clipShow(false);
+                return;
+            }
+        }
+        const now = GLib.get_monotonic_time();
+        this._clipHistory = this._clipHistory.filter(clip => now - clip.t < CLIP_TTL_US);
+        if (this._clipHistory.length) {
+            const left = CLIP_TTL_US - (now - this._clipHistory.at(-1).t);
+            this._clipTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.ceil(left / 1000), () => {
+                this._clipTimer = 0;
+                this._clipSync();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+
+        this._clipList?.destroy_all_children();
+        if (!this._clipPanel?.visible)
             return;
-        chip.label = this._clipLabel(c.text);
-        this._clipTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.ceil(left / 1000) + 50, () => {
-            this._clipTimer = 0;
-            this._clipSync();
-            return GLib.SOURCE_REMOVE;
-        });
+        const grid = this._clipList.layout_manager;
+        if (!this._clipHistory.length)
+            grid.attach(new St.Label({ text: 'No recent text clips' }), 0, 0, 2, 1);
+        for (const [i, clip] of this._clipHistory.entries()) {
+            const chars = Array.from(clip.text.replace(/\s+/g, ' ').trim());
+            const item = new St.Button({
+                label: chars.slice(0, 64).join('') + (chars.length > 64 ? '…' : ''),
+                style_class: 'tabula-osk-key tabula-osk-clip-item', x_expand: true,
+            });
+            item.connect('clicked', () => this._clipPaste(clip.text));
+            grid.attach(item, i % 2, Math.floor(i / 2), 1, 1);
+        }
     }
 
-    _clipPaste() {
-        const c = this._clip;
-        if (!c || this._voicePanel.visible)
+    _clipPaste(text) {
+        if (!this.isOpen || !this._clipPanel.visible || !this._clipOn() || Main.sessionMode.isLocked)
             return;
-        this._clip = null;
-        this._clipSync();
+        this._clipShow(false);
         this._keySeq++;
         this._playSound();
         this._tsUnknown();
         this._trkUnknown();
-        const im = Main.inputMethod;
-        if (im && im.currentFocus)
-            im.commit(c.text);
-        else
-            this._input.tapCombo([29], 47);   // no text-input focus (e.g. X11 app): Ctrl+V
+        if (text !== undefined)
+            St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, text);
+        // Use the app's paste action, including its handling of selections and rich content.
+        this._input.tapCombo(this._bsInTerminal() ? [29, 42] : [29], 47);
         this._acUpdate();
     }
 
@@ -4512,7 +4570,7 @@ export class TabulaKeyboard {
             this._clipSel.disconnect(this._clipSelId);
         this._clipSelId = 0;
         this._clipSel = null;
-        this._clip = null;
+        this._clipHistory = [];
     }
 
     // ------------------------------------------------------------------
@@ -4568,11 +4626,13 @@ export class TabulaKeyboard {
 
     _syncKeyVisibility() {
         const panel = this._voicePanel.visible;
+        const clipboard = this._clipPanel.visible;
         // Dictation replaces the keyboard, but keeps its footprint and drag handle.
-        this._header.visible = this._rowsBox.visible = !panel;
-        this._keysBox.y_expand = panel;
+        this._header.visible = !panel;
+        this._rowsBox.visible = !panel && !clipboard;
+        this._keysBox.y_expand = panel || clipboard;
         this._rowsBox.opacity = this._emojiOpen ? 0 : 255;
-        this._overlay.opacity = this._emojiOpen || panel ? 0 : 255;
+        this._overlay.opacity = this._emojiOpen || panel || clipboard ? 0 : 255;
     }
 
     _emojiDrop() {
@@ -4618,13 +4678,6 @@ export class TabulaKeyboard {
             const ct = this._getClutterText(b);
             if (ct)
                 ct.font_name = `${fam} 15px`;
-        }
-        if (this._clipChip) {
-            const dark = !(this._isMaterial() && this._isLight());
-            this._clipChip.set_style(`font-family: "${fam}"; font-size: 14px; ` +
-                `color: ${dark ? '#f3f3f3' : '#1f1f1f'}; ` +
-                `background-color: ${dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.10)'}; ` +
-                'border-radius: 14px; margin: 4px 6px 4px 2px; padding: 0 12px;');
         }
         this._emojiLook();
     }
@@ -4880,8 +4933,9 @@ export class TabulaKeyboard {
                 this._swLast = null;
             }
             if (t === Clutter.EventType.BUTTON_PRESS || t === Clutter.EventType.TOUCH_BEGIN) {
-                const src = ev.get_source();
+                const src = ev.get_source() ?? global.stage.get_event_actor?.(ev);
                 if (this.actor && src && !this.actor.contains(src)) {
+                    this._clipShow(false);
                     this._invalidateRecognition();
                     this._tsUnknown();
                 }
@@ -5992,6 +6046,7 @@ export class TabulaKeyboard {
     }
 
     _setupSettingsListeners() {
+        this._settingsSignals.push(this._settings.connect('changed::clipboard-chip', () => this._clipSync()));
         this._settingsSignals.push(this._settings.connect('changed::swap-caps-left-ctrl', () => {
             this._resetGestureStates();
             this._buildKeyboardLayout();
@@ -6179,6 +6234,7 @@ export class TabulaKeyboard {
     }
 
     close() {
+        this._clipShow(false);
         this._invalidateRecognition();
         this.actor.remove_all_transitions();
         this.revealing = false;

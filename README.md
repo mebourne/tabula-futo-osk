@@ -25,9 +25,8 @@ The Tablet layout (Material style), docked, with next-word suggestions in the he
 Hold a key for accents and symbols; slide to one and let go:
 ![Long-press popup with accented e variants](screenshots/long-press.png)
 
-The emoji panel (☺ key), and the paste button that appears after you copy some text:
+The emoji panel (☺ key):
 ![Emoji panel with category tabs covering the key area](screenshots/emoji-panel.png)
-![Paste button showing the copied text at the left of the suggestion bar](screenshots/paste-button.png)
 
 The US TKL layout in the Fluent style:
 ![US TKL layout with Esc, function row keys, arrows and all modifiers](screenshots/fluent-us.png)
@@ -128,8 +127,9 @@ The sensitivity of both gestures can be set in pixels per character.
   with Typing Booster and other IBus input modes off. No audio is saved, and the helper and model are not included in the extension ZIP.
 * **Emoji panel (Tablet layout):** the ☺ key to the left of the space bar swaps the keys for pages of emoji with category tabs and a
   recently-used tab. **ABC** brings the letters back.
-* **Paste button:** for three minutes after you copy some text, its first words appear as a button at the left of the
-  suggestion bar; tap it to paste. Held in memory only, never shown on the lock screen, and password-manager copies are ignored.
+* **Clipboard:** tap the clipboard icon on the keyboard toolbar, then **Paste current** to use the focused app’s paste action.
+  Or tap one of the last five text clips to make it the current clipboard and paste it. History stays in memory for three minutes,
+  clears on lock, and skips clipboard items marked private by a password manager.
 * **Privacy:** nothing you type is logged. Password and PIN fields are never recorded and never show suggestions.
 * **Long-press for accents and symbols (Tablet layout):** hold a key, slide to a character and let go. Each key shows its symbol
   in the corner, mostly as on Gboard (`e` → `|`, `t` → `[`, `m` → `?` …; no symbol appears twice, so anything a key already gives with Shift is left out and those keys offer `°` `≠` `±` `©` `€` `£` `¥` `•` `…` `×` `÷` instead; `?` stays on `m` as on Gboard), followed by the accented letters from GNOME's own keyboard data (`e` → `è é ê ë ē`).
