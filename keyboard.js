@@ -827,6 +827,17 @@ export class TabulaKeyboard {
             rowSpecs.push({ defs: layout.numberRow, isNumber: true });
         for (const rowDef of (layout.mainRows || []))
             rowSpecs.push({ defs: rowDef, isNumber: false });
+        if (this._settings.get_boolean('swap-caps-left-ctrl')) {
+            const defs = rowSpecs.flatMap(row => row.defs);
+            const caps = defs.find(def => def.type === 'caps' && def.code === 58);
+            const ctrl = defs.find(def => def.type === 'ctrl' && def.code === 29);
+            if (caps && ctrl) {
+                for (const row of rowSpecs) {
+                    row.defs = row.defs.map(def => def === caps ? { ...ctrl, width: caps.width } :
+                        def === ctrl ? { ...caps, width: ctrl.width, label: caps.label === 'Caps Lock' ? 'Caps' : caps.label } : def);
+                }
+            }
+        }
 
         const iso = this._findIsoEnter(rowSpecs.map(sp => sp.defs));
 
@@ -1420,6 +1431,7 @@ export class TabulaKeyboard {
             this._shiftButtons.push(btn);
         } else if (keyDef.type === 'caps') {
             btn.add_style_class_name('tabula-osk-key-mod');
+            btn.accessible_name = 'Caps Lock';
             this._capsButtons.push(btn);
         } else if (keyDef.type === 'altgr') {
             btn.add_style_class_name('tabula-osk-key-mod');
@@ -5359,6 +5371,13 @@ export class TabulaKeyboard {
     }
 
     _setupSettingsListeners() {
+        this._settingsSignals.push(this._settings.connect('changed::swap-caps-left-ctrl', () => {
+            this._resetGestureStates();
+            this._buildKeyboardLayout();
+            this._applyGeometry();
+            this._updateModifierUI();
+            this._updateLabels();
+        }));
         const keys = [
             'width-percent',
             'height-percent',

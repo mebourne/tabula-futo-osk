@@ -447,6 +447,8 @@ export default class TabulaOskPreferences extends ExtensionPreferences {
         });
         settings.connect('changed::layout-variant', syncLayoutRow);
         layoutGroup.add(layoutRow);
+        layoutGroup.add(switchRow(settings, 'swap-caps-left-ctrl',
+            _('Swap Caps Lock and left Ctrl'), _('Swap these two keys on the on-screen keyboard only')));
 
         // Which layouts the layout button in the keyboard header cycles through.
         // Italian is not offered; if it is already in the list it is kept as is.

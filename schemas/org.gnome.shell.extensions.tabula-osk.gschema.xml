@@ -69,6 +69,10 @@
       <default>['us', 'phone']</default>
       <summary>Layouts the header layout button cycles through (it, us, phone, custom)</summary>
     </key>
+    <key name="swap-caps-left-ctrl" type="b">
+      <default>false</default>
+      <summary>Swap the on-screen Caps Lock and left Ctrl keys</summary>
+    </key>
     <key name="dock-bottom" type="b">
       <default>true</default>
       <summary>Dock keyboard to bottom of screen</summary>
