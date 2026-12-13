@@ -1988,7 +1988,17 @@ export class TabulaKeyboard {
         if (Math.hypot(x - lx, y - ly) >= 2)
             sw.pts.push([x, y]);
         if (g !== 'swipe') {
-            if (Math.hypot(x - sw.x0, y - sw.y0) < 0.6 * sw.kw)
+            const distance = Math.hypot(x - sw.x0, y - sw.y0);
+            // A deliberate slide is no longer a hold, even before it qualifies as a swipe.
+            if (distance >= 0.2 * sw.kw) {
+                if (this._lp?.timer)
+                    this._lpDispose(this._lp);
+                if (this._letterHoldId) {
+                    GLib.source_remove(this._letterHoldId);
+                    this._letterHoldId = 0;
+                }
+            }
+            if (distance < 0.6 * sw.kw)
                 return false;
             // Left the key: a swipe, not a tap or a hold
             if (this._lp) {
