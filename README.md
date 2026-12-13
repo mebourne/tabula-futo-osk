@@ -82,6 +82,7 @@ and the *Atkinson Hyperlegible Next* font for the default key labels. If that fo
 
 ### Layout and keys
 * **TKL layout:** Esc, a combined number/Fn row (F1 to F12), arrows, and all modifiers: Shift, Ctrl, Alt, AltGr, Super and Fn.
+  On the US layout, Fn also switches ◀ / ▶ to Home / End and ▲ / ▼ to Page Up / Page Down.
   Combinations such as `Ctrl+Alt+Del` and `Super+key` work.
 * **Built-in layouts:** US (ANSI) and **Tablet (US, Gboard style)**: a touch layout
   laid out like Gboard's tablet keyboard: `` ` `` and the number row ending in `Backspace`; `Tab` (hold for `Esc`) and `|` (Shift for `\`) around the top letter row; `Caps Lock` and `Enter` (→) around the home row; `Shift` on both sides with `,` `.` beside `m` (hold `,` for the emoji chooser in GTK apps, hold `.` for `./` `../` `~/` `.com`); and `Ctrl` `❖` `/` `Space` `▲` `▼` at the bottom (slide on Space for Left/Right). Tap `❖` for Super, long-press it for a sticky `Alt` (tap it again to release). Long-press `▲`/`▼` for Page Up/Down (▼ starts on Page Down), or Shift+Page Up/Down to scroll a terminal's history.

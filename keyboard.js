@@ -1380,10 +1380,13 @@ export class TabulaKeyboard {
         btn._keyDef = keyDef;
         this._keyActors.push(btn);
 
-        if (isNumberRow && indexInRow >= 1 && indexInRow <= 12 && !keyDef.type) {
-            btn._isFnNumberKey = true;
-            btn._fnLabel = 'F' + indexInRow;
-            btn._fnCode = (indexInRow <= 10) ? (58 + indexInRow) : (indexInRow === 11 ? 87 : 88);
+        if (keyDef.fn) {
+            btn._fnKey = { ...keyDef, ...keyDef.fn };
+        } else if (isNumberRow && indexInRow >= 1 && indexInRow <= 12 && !keyDef.type) {
+            btn._fnKey = {
+                type: 'fn', label: 'F' + indexInRow,
+                code: indexInRow <= 10 ? 58 + indexInRow : indexInRow === 11 ? 87 : 88,
+            };
         }
 
         if (keyDef.type === 'fn') {
@@ -1727,11 +1730,14 @@ export class TabulaKeyboard {
             return;
         }
 
-        // FN mode: number row sends F1..F12
-        if (this.fnActive && btn._isFnNumberKey) {
-            this._input.pressKey(btn._fnCode);
-            this._startKeyRepeat({ code: btn._fnCode, type: 'fn' });
-            return;
+        if (this.fnActive && btn._fnKey) {
+            // Keep the key sent at press time even if another finger toggles Fn.
+            keyDef = btn._pressedFnKey = btn._fnKey;
+            if (keyDef.type === 'fn') {
+                this._input.pressKey(keyDef.code);
+                this._startKeyRepeat(keyDef);
+                return;
+            }
         }
 
         // Smart auto-pairs skip check
@@ -2668,10 +2674,14 @@ export class TabulaKeyboard {
             return;
         }
 
-        if (this.fnActive && btn._isFnNumberKey) {
-            this._stopKeyRepeat();
-            this._input.releaseKey(btn._fnCode);
-            return;
+        if (btn._pressedFnKey) {
+            keyDef = btn._pressedFnKey;
+            btn._pressedFnKey = null;
+            if (keyDef.type === 'fn') {
+                this._stopKeyRepeat();
+                this._input.releaseKey(keyDef.code);
+                return;
+            }
         }
 
         if (keyDef.type === 'space') {
@@ -2807,6 +2817,10 @@ export class TabulaKeyboard {
 
         if (this._keyActors) {
             for (const b of this._keyActors) {
+                if (b._pressedFnKey) {
+                    this._input.releaseKey(b._pressedFnKey.code);
+                    b._pressedFnKey = null;
+                }
                 if (b._down && !['shift', 'caps', 'altgr', 'ctrl', 'alt'].includes(b._keyDef?.type) && b._keyDef?.behavior !== 'toggle') {
                     b._down = false;
                     b.remove_style_pseudo_class('pressed');
@@ -2996,8 +3010,8 @@ export class TabulaKeyboard {
             let modType = null; // 'shift', 'altgr', 'both', 'fn'
             const isLetter = this._isLetterDef(def);
 
-            if (this.fnActive && btn._isFnNumberKey) {
-                targetLabel = btn._fnLabel;
+            if (this.fnActive && btn._fnKey) {
+                targetLabel = btn._fnKey.label;
                 modType = 'fn';
             } else if (shiftAll && this.altgrActive && def.shiftAltgr) {
                 targetLabel = def.shiftAltgr;

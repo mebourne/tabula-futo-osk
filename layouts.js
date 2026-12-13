@@ -149,7 +149,7 @@ export const Layouts = {
                 { code: 52, label: ".", shift: ">" },
                 { code: 53, label: "/", shift: "?" },
                 { code: 54, label: "Shift", width: 1.5, type: "shift" },
-                { code: 103, label: "▲", width: 0.9, type: "arrow" },
+                { code: 103, label: "▲", width: 0.9, type: "arrow", fn: { code: 104, label: "PgUp" } },
                 { code: 0, label: "FN", width: 0.9, type: "fn_toggle", behavior: "toggle" },
             ],
             [
@@ -159,9 +159,9 @@ export const Layouts = {
                 { code: 57, label: "Space", width: 6.5, type: "space" },
                 { code: 100, label: "Alt", width: 1.25, type: "alt", behavior: "toggle" },
                 { code: 97, label: "Ctrl", width: 1.25, type: "ctrl", behavior: "toggle" },
-                { code: 105, label: "◀", width: 0.9, type: "arrow" },
-                { code: 108, label: "▼", width: 0.84, type: "arrow" },
-                { code: 106, label: "▶", width: 0.9, type: "arrow" },
+                { code: 105, label: "◀", width: 0.9, type: "arrow", fn: { code: 102, label: "Home" } },
+                { code: 108, label: "▼", width: 0.84, type: "arrow", fn: { code: 109, label: "PgDn" } },
+                { code: 106, label: "▶", width: 0.9, type: "arrow", fn: { code: 107, label: "End" } },
             ]
         ]
     }
