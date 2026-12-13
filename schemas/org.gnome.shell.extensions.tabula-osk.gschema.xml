@@ -110,6 +110,10 @@
       <default>true</default>
       <summary>Show the keyboard when a text field is focused and block the stock GNOME keyboard</summary>
     </key>
+    <key name="edge-reveal" type="b">
+      <default>true</default>
+      <summary>Reveal the keyboard by swiping up from the bottom edge of the primary display</summary>
+    </key>
     <key name="hide-on-hardware-key" type="b">
       <default>true</default>
       <summary>Close an automatically opened keyboard when a physical key is pressed</summary>

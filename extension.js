@@ -80,6 +80,86 @@ export default class TabulaOskExtension extends Extension {
         this.updateToggleState(false);
 
         this._startAutoShow();
+        this._startEdgeReveal();
+    }
+
+    _startEdgeReveal() {
+        // Keep GNOME's gesture for restoration, but don't let two recognizers compete
+        // for the same touch sequence. Outside the desktop, use its keyboard as before.
+        this._stockEdgeGesture = Main.keyboard._bottomDragGesture;
+        global.stage.remove_action(this._stockEdgeGesture);
+        this._edgeGesture = new Shell.EdgeDragGesture({
+            name: 'Tabula OSK edge reveal',
+            side: St.Side.BOTTOM,
+        });
+        this._edgeGesture.connect('may-recognize', gesture => {
+            this._edgeTarget = null;
+            if (!(Main.actionMode & (Shell.ActionMode.ALL & ~Shell.ActionMode.LOCK_SCREEN)))
+                return false;
+            if (Main.actionMode === Shell.ActionMode.NORMAL && !this._focusInModalDialog()) {
+                if (!this._settings.get_boolean('edge-reveal'))
+                    return false;
+                if (this.keyboard.isOpen || this.keyboard.revealing)
+                    return false;
+                // Tabula currently places both docked and floating keyboards on primary.
+                const [x, y] = gesture.get_point_event(0).get_coords();
+                const monitor = Main.layoutManager.primaryMonitor;
+                if (!monitor || x < monitor.x || x >= monitor.x + monitor.width ||
+                    y < monitor.y || y >= monitor.y + monitor.height)
+                    return false;
+                this._edgeTarget = this.keyboard;
+                this._autoOpened = false;
+                return true;
+            }
+            if (this._stockEdgeGesture.enabled)
+                this._edgeTarget = Main.keyboard._keyboard;
+            return !!this._edgeTarget;
+        });
+        this._edgeGesture.connect('progress', (gesture, progress) => {
+            if (this._edgeTarget === this.keyboard &&
+                (Main.actionMode !== Shell.ActionMode.NORMAL || this._focusInModalDialog())) {
+                this._cancelEdgeReveal();
+                return;
+            }
+            this._edgeTarget?.gestureProgress(progress);
+        });
+        this._edgeGesture.connect('end', () => {
+            const target = this._edgeTarget;
+            this._edgeTarget = null;
+            if (target === this.keyboard) {
+                if (Main.actionMode !== Shell.ActionMode.NORMAL || this._focusInModalDialog()) {
+                    target.gestureCancel();
+                    return;
+                }
+                this._hwClosed = false;
+            }
+            target?.gestureActivate(Main.layoutManager.bottomIndex);
+        });
+        this._edgeGesture.connect('cancel', () => {
+            const target = this._edgeTarget;
+            this._edgeTarget = null;
+            target?.gestureCancel();
+        });
+        global.stage.add_action(this._edgeGesture);
+        this._edgeSessionId = Main.sessionMode.connect('updated', () => this._cancelEdgeReveal());
+        this._edgeMonitorsId = Main.layoutManager.connect('monitors-changed', () => this._cancelEdgeReveal());
+    }
+
+    _cancelEdgeReveal() {
+        if (this._edgeTarget)
+            this._edgeGesture.cancel();
+        if (this.keyboard.revealing)
+            this.keyboard.close();
+    }
+
+    _stopEdgeReveal() {
+        Main.sessionMode.disconnect(this._edgeSessionId);
+        Main.layoutManager.disconnect(this._edgeMonitorsId);
+        this._cancelEdgeReveal();
+        global.stage.remove_action(this._edgeGesture);
+        global.stage.add_action(this._stockEdgeGesture);
+        this._edgeGesture = null;
+        this._stockEdgeGesture = null;
     }
 
     _autoShowEnabled() {
@@ -167,7 +247,7 @@ export default class TabulaOskExtension extends Extension {
         const S = Clutter.InputPanelState;
         if (state !== S.ON && state !== S.TOGGLE)
             return;
-        if (!this.keyboard || this.keyboard.isOpen || this._panelOpenId)
+        if (!this.keyboard || this.keyboard.isOpen || this.keyboard.revealing || this._panelOpenId)
             return;
         // A hardware key hid the keyboard: only a touch brings it back
         if ((this._touchOnlyEnabled() || this._hwClosed) && !this._lastInputWasTouch())
@@ -175,7 +255,7 @@ export default class TabulaOskExtension extends Extension {
         // Let the focus settle (the request can arrive just before the poll notices it)
         this._panelOpenId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 60, () => {
             this._panelOpenId = 0;
-            if (!this.keyboard || this.keyboard.isOpen)
+            if (!this.keyboard || this.keyboard.isOpen || this.keyboard.revealing)
                 return GLib.SOURCE_REMOVE;
             if (!this._textFieldFocused() || this._focusInModalDialog())
                 return GLib.SOURCE_REMOVE;
@@ -439,7 +519,7 @@ export default class TabulaOskExtension extends Extension {
             return;
         this._reopenId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
             this._reopenId = 0;
-            if (this._hwClosed && this.keyboard && !this.keyboard.isOpen &&
+            if (this._hwClosed && this.keyboard && !this.keyboard.isOpen && !this.keyboard.revealing &&
                 this._textFieldFocused() && !this._focusInModalDialog() && !this._appBlocked()) {
                 this.keyboard.open();
                 this._autoOpened = true;
@@ -519,7 +599,7 @@ export default class TabulaOskExtension extends Extension {
     // the overview opens) changes no focus and sends no input-panel request: open here.
     _maybeOpenForShellEntryTap() {
         try {
-            if (!this.keyboard || this.keyboard.isOpen || !Main.overview.visible)
+            if (!this.keyboard || this.keyboard.isOpen || this.keyboard.revealing || !Main.overview.visible)
                 return;
             const f = global.stage.key_focus;
             if (!(f instanceof Clutter.Text && f.editable) || !this._touchedEntry(f))
@@ -552,7 +632,7 @@ export default class TabulaOskExtension extends Extension {
     _maybeOpenForPendingTap() {
         try {
             const win = this._pendingTarget;
-            if (!win || !this.keyboard || this.keyboard.isOpen || Main.overview.visible)
+            if (!win || !this.keyboard || this.keyboard.isOpen || this.keyboard.revealing || Main.overview.visible)
                 return;
             let a = this._lastTouchActor;
             while (a && !(a instanceof Meta.WindowActor))
@@ -564,7 +644,7 @@ export default class TabulaOskExtension extends Extension {
                 GLib.source_remove(this._pendingTapId);
             this._pendingTapId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
                 this._pendingTapId = 0;
-                if (!this.keyboard || this.keyboard.isOpen || Main.overview.visible)
+                if (!this.keyboard || this.keyboard.isOpen || this.keyboard.revealing || Main.overview.visible)
                     return GLib.SOURCE_REMOVE;
                 if (this._focusTarget() !== win || !this._textFieldFocused() || this._focusInModalDialog() ||
                     this._appBlocked())
@@ -602,10 +682,14 @@ export default class TabulaOskExtension extends Extension {
             return;
         const inDialog = this._focusInModalDialog();
         this._setStockKeyboard(inDialog);
+        if (inDialog && this.keyboard.revealing)
+            this._cancelEdgeReveal();
         if (inDialog && this.keyboard.isOpen) {
             this.keyboard.close();
             this._autoOpened = false;
         }
+        if (this.keyboard.revealing)
+            return;
         const focused = !inDialog && this._textFieldFocused();
         const target = focused ? this._focusTarget() : null;
         if (focused === this._lastFocused && target === this._lastTarget)
@@ -730,6 +814,7 @@ export default class TabulaOskExtension extends Extension {
     // (touch-only devices have no other way to unlock). For that reason it is
     // intentionally kept enabled while the screen is locked.
     disable() {
+        this._stopEdgeReveal();
         this._stopAutoShow();
 
         if (this._settingsListener) {

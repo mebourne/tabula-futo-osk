@@ -134,6 +134,13 @@ The sensitivity of both gestures can be set in pixels per character.
 
 ### Showing and hiding
 * **Opens automatically** when a text field gets focus and closes when you leave it. The stock GNOME keyboard is blocked while this is on.
+* **Swipe up from the bottom edge** of the primary display to reveal the keyboard, in either docked or floating mode.
+  It follows your finger until GNOME accepts the gesture, then slides into its usual position. An incomplete gesture
+  slides back out without reserving screen space. Edge reveal is a manual open, so it also works with automatic opening
+  disabled or in apps excluded from automatic opening. It is not active on the lock screen; system dialogs and the
+  overview keep GNOME's stock edge-gesture behaviour.
+  Enabled by default; turn it off with **When It Appears → Swipe up from bottom edge** in settings.
+  Changes apply to the next gesture; a swipe already underway finishes normally.
 * **Touch only (optional):** opens automatically only when you tapped the field with a finger or pen, not when you got there with the mouse, touchpad or keyboard.
 * **Stay closed in these apps (optional):** pick installed apps where the keyboard should never open by itself; the top bar button still opens it there.
 * **Hide on hardware key (optional):** an automatically opened keyboard closes as soon as you type on a physical keyboard, such as a Type Cover.

@@ -308,6 +308,11 @@ export default class TabulaOskPreferences extends ExtensionPreferences {
         autoShowRow.add_row(blockedRow);
         openGroup.add(autoShowRow);
 
+        openGroup.add(switchRow(settings, 'edge-reveal',
+            _('Swipe up from bottom edge'),
+            _('Reveal the keyboard with a touchscreen gesture'),
+            _('Works in docked and floating modes, even when automatic opening is off. Does not change gestures in system dialogs or on the lock screen.')));
+
         openGroup.add(switchRow(settings, 'show-panel-button',
             _('Top bar button'), _('Keyboard icon in the top bar to open or close it')));
 

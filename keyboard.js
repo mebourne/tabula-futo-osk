@@ -411,6 +411,7 @@ export class TabulaKeyboard {
         this._extension = extension;
 
         this.isOpen = false;
+        this.revealing = false;
         this.shiftActive = false;
         this._activeShiftCode = 42;
         this.capsActive = false;
@@ -3244,7 +3245,7 @@ export class TabulaKeyboard {
 
     _updateStruts() {
         const actorData = Main.layoutManager._trackedActors?.find(a => a.actor === this.actor);
-        const shouldAffect = this.isOpen && this._isDocked && this._dockFullStrip;
+        const shouldAffect = this.isOpen && !this.revealing && this._isDocked && this._dockFullStrip;
         if (actorData) {
             if (actorData.affectsStruts !== shouldAffect) {
                 actorData.affectsStruts = shouldAffect;
@@ -5333,19 +5334,69 @@ export class TabulaKeyboard {
         });
     }
 
+    gestureProgress(delta) {
+        if (!this.revealing) {
+            if (this.isOpen)
+                return;
+            this.revealing = true;
+            this.actor.remove_all_transitions();
+            this._applyGeometry();
+            const monitor = Main.layoutManager.primaryMonitor;
+            // Include the gap below a floating keyboard, so it starts fully offscreen.
+            this._revealDistance = monitor.y + monitor.height - this.actor.y;
+            this.actor.show();
+            this.actor.get_parent().set_child_above_sibling(this.actor, null);
+        }
+        const progress = Math.max(0, Math.min(delta / this._revealDistance, 1));
+        this.actor.translation_y = this._revealDistance * (1 - progress);
+        this.actor.opacity = Math.round(255 * progress);
+    }
+
+    gestureActivate() {
+        this.open();
+    }
+
+    gestureCancel() {
+        if (!this.revealing)
+            return;
+        this.actor.ease({
+            translation_y: this._revealDistance,
+            opacity: 0,
+            duration: 150,
+            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            onComplete: () => this.close(),
+        });
+    }
+
     open() {
+        this.actor.remove_all_transitions();
         this._resetGestureStates();
         this.isOpen = true;
         this._clipSync();
         this._tsOnOpen();
         this.actor.show();
-        this.actor.opacity = 255;
+        if (!this.revealing) {
+            this.actor.translation_y = 0;
+            this.actor.opacity = 255;
+        }
         this._applyGeometry();
 
         if (this.actor.get_parent()) {
             this.actor.get_parent().set_child_above_sibling(this.actor, null);
         }
 
+        if (this.revealing) {
+            this.actor.ease({
+                translation_y: 0,
+                opacity: 255,
+                duration: 150,
+                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                onComplete: () => {
+                    this.revealing = false;
+                    this._updateStruts();
+                },
+            });
+        }
         this._updateStruts();
         this._settings.set_boolean('keyboard-visible', true);
         this._extension.updateToggleState(true);
@@ -5361,6 +5412,10 @@ export class TabulaKeyboard {
     }
 
     close() {
+        this.actor.remove_all_transitions();
+        this.revealing = false;
+        this.actor.translation_y = 0;
+        this.actor.opacity = 255;
         this._emojiShow(false);
         this._endHandleDrag();
         this._deadZoneDropAll();
@@ -5422,6 +5477,7 @@ export class TabulaKeyboard {
 
     destroy() {
         this._destroyed = true;
+        this.actor.remove_all_transitions();
         this._clipDestroy();
         this._emojiDrop();
         if (this._letterHoldId) {
