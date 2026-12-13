@@ -599,6 +599,7 @@ export class TabulaKeyboard {
             y_align: Clutter.ActorAlign.CENTER,
             reactive: true,
             can_focus: false,
+            visible: this._layoutCycle().length > 1,
         });
         this._layoutLabel.connect('clicked', () => this._toggleLayout());
         this._headerRow.add_child(this._layoutLabel);
@@ -3086,17 +3087,16 @@ export class TabulaKeyboard {
         }
     }
 
-    _toggleLayout() {
+    _layoutCycle() {
         // Only the layouts chosen in Preferences, in their fixed order
         const all = ['it', 'us', 'phone', 'custom'];
-        let chosen = [];
-        try {
-            if (this._hasKey('layout-cycle'))
-                chosen = this._settings.get_strv('layout-cycle');
-        } catch (e) {}
-        let sequence = all.filter(k => chosen.includes(k));
-        if (sequence.length === 0)
-            sequence = ['us', 'phone'];
+        const chosen = this._settings.get_strv('layout-cycle');
+        const sequence = all.filter(k => chosen.includes(k));
+        return sequence.length ? sequence : ['us', 'phone'];
+    }
+
+    _toggleLayout() {
+        const sequence = this._layoutCycle();
         const idx = sequence.indexOf(this._currentLayoutKey);
         // Current layout not in the list: go to the first chosen one
         const nextKey = idx === -1 ? sequence[0] : sequence[(idx + 1) % sequence.length];
@@ -5456,6 +5456,9 @@ export class TabulaKeyboard {
             this._applyGeometry();
         });
         this._settingsSignals.push(layoutId);
+        this._settingsSignals.push(this._settings.connect('changed::layout-cycle', () => {
+            this._layoutLabel.visible = this._layoutCycle().length > 1;
+        }));
 
         // Theme, and the system light/dark style for the Material theme
         this._settingsSignals.push(this._settings.connect('changed::theme', () => {
