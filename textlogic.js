@@ -1,6 +1,37 @@
 // Pure text helpers for auto-capitalization, double-space period and autocorrect.
 // No GNOME Shell imports, so this file can be unit-tested with plain gjs.
 
+export function dictationWords(text) {
+    return Array.from(text.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’-][\p{L}\p{M}\p{N}]+)*/gu),
+        m => ({ text: m[0], start: m.index, end: m.index + m[0].length }));
+}
+
+export function dictationRange(previewWords, finalText, first, last) {
+    const words = dictationWords(finalText);
+    const normalize = word => word.normalize().toLowerCase().replaceAll('’', "'");
+    // Only use the old word indices when the finalized prefix still identifies the same words.
+    for (let i = 0; i <= last; i++) {
+        if (!words[i] || normalize(words[i].text) !== normalize(previewWords[i].text))
+            return null;
+    }
+    return [words[first].start, words[last].end];
+}
+
+export function dictationReplace(draft, [start, end], spoken) {
+    if (!spoken)
+        return draft;
+    // Keep the original punctuation around an in-draft replacement.
+    const after = draft.slice(end);
+    const replacement = after ? spoken.replace(/[.!?…]+$/u, '') : spoken;
+    return draft.slice(0, start) + (replacement || spoken) + after;
+}
+
+export function dictationDelete(draft, [start, end]) {
+    const before = draft.slice(0, start).trimEnd();
+    const after = draft.slice(end).replace(/^[,.;:!?…]+/u, '').trimStart();
+    return [before, after].filter(Boolean).join(' ');
+}
+
 // QWERTY neighbours, used to make "fat finger" substitutions cheaper.
 const ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
 const POS = new Map();

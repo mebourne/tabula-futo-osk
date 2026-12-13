@@ -4,6 +4,7 @@ import Gio from 'gi://Gio';
 import St from 'gi://St';
 import Meta from 'gi://Meta';
 import IBus from 'gi://IBus';
+import Pango from 'gi://Pango';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import { getIBusManager } from 'resource:///org/gnome/shell/misc/ibusManager.js';
@@ -804,6 +805,8 @@ export class TabulaKeyboard {
         });
         this._keysBox.add_child(this._rowsBox);
         this._keysBox.add_child(this._overlay);
+        this._voicePanel = this._buildVoicePanel();
+        this._keysBox.add_child(this._voicePanel);
 
         this._keyActors = [];
         this._shiftButtons = [];
@@ -817,6 +820,7 @@ export class TabulaKeyboard {
         this._enterDelegate = null;
         this._spaceButton = null;
         this._backspaceButton = null;
+        this._voiceButton = null;
 
         let layout = null;
         if (this._currentLayoutKey === 'custom') {
@@ -844,6 +848,19 @@ export class TabulaKeyboard {
                         def === ctrl ? { ...caps, width: ctrl.width, label: caps.label === 'Caps Lock' ? 'Caps' : caps.label } : def);
                 }
             }
+        }
+        const bottom = rowSpecs.at(-1);
+        if (bottom && this._settings.get_boolean('futo-voice')) {
+            const defs = [...bottom.defs];
+            const space = defs.findIndex(def => def.type === 'space');
+            const mic = { type: 'voice', label: '🎙', special: true };
+            if (space >= 0) {
+                const def = defs[space];
+                defs.splice(space, 1, { ...def, width: Math.max(1.5, (def.width || 1) - 1) }, mic);
+            } else {
+                defs.push(mic);
+            }
+            bottom.defs = defs;
         }
 
         const iso = this._findIsoEnter(rowSpecs.map(sp => sp.defs));
@@ -876,6 +893,8 @@ export class TabulaKeyboard {
                     btn._isEnterPlaceholder = true;
                 } else {
                     btn = this._createKeyButton(keyDef, spec.isNumber, k);
+                    if (keyDef.type === 'voice')
+                        this._voiceButton = btn;
                     this._setupLongPress(btn, keyDef, layout);
                 }
                 rowBox.add_child(btn);
@@ -896,6 +915,7 @@ export class TabulaKeyboard {
         }
 
         this.actor.add_child(this._keysBox);
+        this._voiceSync();
     }
 
     // Invio ISO: Cairo su DrawingArea, hit-test incavo
@@ -1548,7 +1568,7 @@ export class TabulaKeyboard {
     }
 
     _deadZonePress(event) {
-        if (this._emojiOpen)
+        if (this._emojiOpen || this._voicePanel.visible)
             return false;
         const [x, y] = event.get_coords();
         const btn = this._deadZoneKey(x, y);
@@ -1666,6 +1686,12 @@ export class TabulaKeyboard {
     }
 
     _onKeyPress(btn, keyDef, event) {
+        if (keyDef.type === 'voice') {
+            btn._down = btn.reactive;
+            return;
+        }
+        if (this._voicePanel.visible)
+            return;
         // Split key (▲ over ▼): the half that was touched decides the key code. The
         // choice is kept on the button so release and key repeat use the same code.
         if (keyDef.split) {
@@ -2071,6 +2097,26 @@ export class TabulaKeyboard {
     _invalidateRecognition() {
         this._editEpoch++;
         this._pendingSwipe = null;
+        const voice = this._voice;
+        if (voice && Main.sessionMode.isLocked) {
+            this._voiceEnd();
+            return;
+        }
+        if (voice?.pipe) {
+            // Don't keep capturing after focus or the cursor changes. Keep the text already shown.
+            voice.pipe.close();
+            voice.pipe = null;
+            this._voiceFinishText(voice, voice.preview);
+            voice.state = 'draft';
+            voice.selection = null;
+            if (!voice.draft) {
+                this._voiceEnd();
+                return;
+            }
+        } else if (voice?.selection?.dragging) {
+            voice.selection = null;
+        }
+        this._voiceSync();
     }
 
     _futoSwipeRequest(sw, ox, oy) {
@@ -2147,6 +2193,343 @@ export class TabulaKeyboard {
         // A quick following tap finishes this word locally before sending any key events.
         this._swCommit(words?.length ? words : this._swBuiltin(pending.pts, pending.ctx),
             pending.before, pending.ctx);
+    }
+
+    _buildVoicePanel() {
+        const panel = new St.BoxLayout({
+            style_class: 'tabula-osk-voice-layout', x_expand: true, y_expand: true, visible: false,
+        });
+        const preview = new St.ScrollView({
+            style_class: 'tabula-osk-voice-panel', x_expand: true, reactive: true,
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+        });
+        const transcript = new St.BoxLayout({ orientation: Clutter.Orientation.VERTICAL });
+        this._voiceStatus = new St.Label({ style_class: 'tabula-osk-voice-status' });
+        this._voiceStatus.clutter_text.set_line_wrap(true);
+        this._voiceStatus.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+        this._voicePreview = new St.Label({ style_class: 'tabula-osk-voice-preview', reactive: true });
+        this._voicePreview.clutter_text.set_line_wrap(true);
+        this._voicePreview.clutter_text.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR);
+        this._voicePreview.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+        this._voicePreview.clutter_text.set_selectable(true);
+        transcript.add_child(this._voiceStatus);
+        transcript.add_child(this._voicePreview);
+        preview.set_child(transcript);
+        const scroll = preview.vadjustment;
+        scroll.connect('notify::upper', () => {
+            if (this._voice && !this._voice.selection && !this._voice.replace)
+                scroll.value = scroll.upper - scroll.page_size;
+        });
+        panel.add_child(preview);
+
+        const actions = new St.BoxLayout({
+            style_class: 'tabula-osk-voice-actions', orientation: Clutter.Orientation.VERTICAL,
+        });
+        panel.add_child(actions);
+        const add = (label, accessibleName, callback) => {
+            const button = new St.Button({
+                label, accessible_name: accessibleName,
+                style_class: 'tabula-osk-key tabula-osk-voice-action', reactive: true,
+            });
+            button.connect('clicked', callback);
+            actions.add_child(button);
+            return button;
+        };
+        this._voiceCancelButton = add('Cancel', 'Cancel dictation', () => this._voiceEnd());
+        for (const [name, label] of [['Replace', 'Speak a replacement'], ['Delete', 'Delete selected words']]) {
+            const button = add(name, label, () => {
+                const voice = this._voice;
+                if (voice?.state !== 'draft' || !voice.selection || voice.selection.dragging)
+                    return;
+                const { range } = voice.selection;
+                voice.selection = null;
+                if (name === 'Replace') {
+                    voice.replace = range;
+                    this._voiceStartSegment(voice);
+                } else {
+                    voice.draft = TL.dictationDelete(voice.draft, range);
+                    this._voiceSync();
+                }
+            });
+            if (name === 'Replace')
+                this._voiceReplaceButton = button;
+            else
+                this._voiceDeleteButton = button;
+        }
+        this._voiceContinueButton = add('Continue', 'Continue dictating', () => {
+            const voice = this._voice;
+            if (voice?.state === 'draft')
+                this._voiceStartSegment(voice);
+            else if (voice?.state === 'recording' && voice.replace)
+                this._voiceStopSegment(voice, 'continue');
+        });
+        actions.add_child(new St.Widget({ y_expand: true }));
+        this._voiceStopButton = add('Stop', 'Stop recording without inserting', () => {
+            if (this._voice?.state === 'recording')
+                this._voiceStopSegment(this._voice, 'pause');
+        });
+        this._voiceUseButton = add('Use', 'Use dictation draft', () => {
+            const voice = this._voice;
+            if (voice?.state === 'recording')
+                this._voiceStopSegment(voice, 'insert');
+            else if (voice?.state === 'draft' && voice.draft)
+                this._voiceInsert(voice);
+        });
+        this._voiceUseButton.add_style_class_name('tabula-osk-enter');
+        return panel;
+    }
+
+    _voiceSync() {
+        if (!this._voicePanel || this._destroyed)
+            return;
+        const voice = this._voice;
+        const enabled = this._settings.get_boolean('futo-voice') && !Main.sessionMode.isLocked;
+        const canUseField = enabled && this._canCommitRecognition();
+        const state = voice?.state;
+        if (this._voiceButton) {
+            const mic = this._voiceButton;
+            mic.reactive = canUseField && !voice;
+            mic.opacity = mic.reactive ? 255 : 115;
+            mic.accessible_name = 'Start dictation';
+        }
+        const show = canUseField && !!(voice || this._voiceError);
+        this._voiceStopButton.visible = !!voice && state !== 'draft';
+        this._voiceStopButton.reactive = state === 'recording';
+        this._voiceUseButton.visible = !!voice;
+        this._voiceUseButton.reactive = state === 'recording' || (state === 'draft' && !!voice.draft);
+        this._voiceCancelButton.label = voice ? 'Cancel' : 'Dismiss';
+        this._voiceCancelButton.accessible_name = voice ? 'Cancel dictation' : 'Dismiss dictation error';
+        this._voiceContinueButton.visible = state === 'draft' || (state === 'recording' && !!voice.replace);
+        this._voiceDeleteButton.visible = this._voiceReplaceButton.visible = state === 'draft' && !!voice.selection;
+        this._voicePanel.visible = show;
+        this._syncKeyVisibility();
+        this._voiceStatus.text = {
+            starting: voice?.replace ? 'Starting microphone for replacement…' : 'Starting microphone…',
+            recording: voice?.replace ? 'Speak the replacement · Select words to keep editing' : 'Listening · Drag over words to edit',
+            finishing: voice?.next === 'select' ? 'Finalizing draft…' : 'Finishing dictation…',
+            draft: voice?.selection ? 'Delete or replace the selection, or drag again'
+                : voice?.selectionChanged ? 'Transcript changed · Select the words again' : 'Draft paused · Select words or continue',
+        }[state] ?? this._voiceError ?? '';
+        const preview = voice?.replace ? TL.dictationReplace(voice.draft, voice.replace, voice.preview)
+            : [voice?.draft, voice?.preview].filter(Boolean).join(' ');
+        const text = voice?.selection?.text ?? preview;
+        const range = voice?.selection?.range ?? (voice?.replace && !voice.preview ? voice.replace : null);
+        const label = this._voicePreview.clutter_text;
+        // Use markup for the highlight without replacing St's theme text attributes.
+        const escape = s => GLib.markup_escape_text(s, -1);
+        const markup = range ? escape(text.slice(0, range[0])) +
+            `<span background="#365990" foreground="#ffffff">${escape(text.slice(...range))}</span>` +
+            escape(text.slice(range[1])) : escape(text);
+        label.set_markup(markup);
+        label.set_selection(...(range ? range.map(i => Array.from(text.slice(0, i)).length) : [0, 0]));
+    }
+
+    _voiceEnd(error = '') {
+        const voice = this._voice;
+        this._voice = null;
+        voice?.pipe?.close();
+        if (voice || this._voiceError || error) {
+            this._voiceError = error;
+            this._voiceSync();
+        }
+    }
+
+    async _voiceStart() {
+        if (this._voice || this._voiceWaitingForSwipe || !this.isOpen ||
+            !this._settings.get_boolean('futo-voice') || !this._canCommitRecognition())
+            return;
+        if (this._pendingSwipe) {
+            const { focus, window, before, id } = this._pendingSwipe;
+            this._finishPendingSwipe();
+            // Let the swipe's text update and the following caret notification settle first.
+            this._voiceWaitingForSwipe = true;
+            await this._freshSurrounding(150, before);
+            if (this._destroyed)
+                return;
+            await new Promise(resolve => this._oneShot(50, resolve));
+            this._voiceWaitingForSwipe = false;
+            if (this._destroyed || this._voice || !this.isOpen || id !== this._keySeq ||
+                focus !== Main.inputMethod.currentFocus || window !== global.display.focus_window ||
+                !this._settings.get_boolean('futo-voice') || !this._canCommitRecognition())
+                return;
+        }
+        const args = futoArgs('voice');
+        if (!args) {
+            this._voiceEnd('Install the FUTO voice helper and model');
+            return;
+        }
+        this._voiceError = '';
+        this._emojiShow(false);
+        const voice = { args, draft: '' };
+        this._voice = voice;
+        this._voiceStartSegment(voice);
+    }
+
+    _voiceStartSegment(voice) {
+        if (!this.isOpen || !this._canCommitRecognition())
+            return;
+        voice.epoch = this._editEpoch;
+        voice.seq = this._keySeq;
+        voice.focus = Main.inputMethod.currentFocus;
+        voice.window = global.display.focus_window;
+        voice.state = 'starting';
+        voice.selection = null;
+        voice.selectionChanged = false;
+        voice.preview = '';
+        try {
+            const pipe = new FutoPipe(voice.args, msg => this._voiceMessage(voice, msg),
+                () => this._voiceEnd('Dictation unavailable'));
+            voice.pipe = pipe;
+            this._voiceSync();
+            this._oneShot(8500, () => {
+                if (this._voice === voice && voice.pipe === pipe && voice.state === 'starting')
+                    this._voiceEnd('Microphone unavailable');
+            });
+            this._oneShot(70_000, () => {
+                if (this._voice === voice && voice.pipe === pipe)
+                    this._voiceEnd('Dictation timed out');
+            });
+        } catch (e) {
+            this._voiceEnd('Dictation unavailable');
+        }
+    }
+
+    _voiceStopSegment(voice, next) {
+        voice.state = 'finishing';
+        voice.next = next;
+        this._voiceSync();
+        const pipe = voice.pipe;
+        if (!pipe.send({ op: 'stop' })) {
+            this._voiceEnd('Dictation unavailable');
+            return;
+        }
+        this._oneShot(8000, () => {
+            if (this._voice === voice && voice.pipe === pipe)
+                this._voiceEnd('Dictation timed out');
+        });
+    }
+
+    _voiceTargetIsCurrent(voice) {
+        return this.isOpen && voice.epoch === this._editEpoch && voice.seq === this._keySeq &&
+            voice.focus === Main.inputMethod.currentFocus && voice.window === global.display.focus_window &&
+            this._canCommitRecognition();
+    }
+
+    _voiceInsert(voice) {
+        // The Use button explicitly inserts into the currently focused field.
+        if (!this.isOpen || !this._canCommitRecognition())
+            return;
+        const text = voice.draft;
+        this._voiceEnd();
+        if (text && !text.includes('\0')) {
+            this._keySeq++;
+            this._tsUnknown();
+            Main.inputMethod.commit(text);
+        }
+    }
+
+    _voiceFinishText(voice, text) {
+        const spoken = text.trim();
+        voice.draft = voice.replace ? TL.dictationReplace(voice.draft, voice.replace, spoken)
+            : [voice.draft, spoken].filter(Boolean).join(' ');
+        voice.replace = null;
+        voice.preview = '';
+    }
+
+    _voiceMessage(voice, msg) {
+        if (this._voice !== voice)
+            return;
+        if (!this._voiceTargetIsCurrent(voice)) {
+            this._invalidateRecognition();
+        } else if (msg.event === 'ready' && msg.version === 1 && voice.state === 'starting') {
+            voice.state = 'recording';
+            this._voiceSync();
+        } else if (msg.event === 'preview' && voice.state !== 'starting' && typeof msg.text === 'string') {
+            voice.preview = msg.text;
+            this._voiceSync();
+        } else if (msg.event === 'final' && voice.state === 'finishing' && typeof msg.text === 'string') {
+            voice.pipe.close();
+            voice.pipe = null;
+            this._voiceFinishText(voice, msg.text);
+            if (voice.next === 'insert') {
+                this._voiceInsert(voice);
+            } else if (voice.next === 'continue') {
+                this._voiceStartSegment(voice);
+            } else {
+                if (voice.next === 'select') {
+                    const { words, first, last } = voice.selection;
+                    const range = TL.dictationRange(words, voice.draft, first, last);
+                    voice.selection = range ? { text: voice.draft, range } : null;
+                    voice.selectionChanged = !range;
+                } else {
+                    voice.selection = null;
+                }
+                voice.state = 'draft';
+                this._voiceSync();
+            }
+        } else {
+            this._voiceEnd('Dictation unavailable');
+        }
+    }
+
+    _voiceSelectionEvent(event) {
+        const voice = this._voice;
+        if (!voice || !['recording', 'draft'].includes(voice.state))
+            return false;
+        const T = Clutter.EventType;
+        const type = event.type();
+        const isTouch = [T.TOUCH_BEGIN, T.TOUCH_UPDATE, T.TOUCH_END, T.TOUCH_CANCEL].includes(type);
+        if (!isTouch && ![T.BUTTON_PRESS, T.MOTION, T.BUTTON_RELEASE].includes(type))
+            return false;
+        const sequence = isTouch ? event.get_event_sequence() : null;
+        const touch = sequence?.get_slot?.() ?? sequence;
+        let selection = voice.selection;
+        if (!selection?.dragging) {
+            const start = type === T.TOUCH_BEGIN || (type === T.BUTTON_PRESS && event.get_button() === 1);
+            if (!start)
+                return false;
+            const source = event.get_source() ??
+                global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...event.get_coords());
+            if (!source || !this._voicePreview.contains(source))
+                return false;
+            const text = this._voicePreview.text;
+            const words = TL.dictationWords(text);
+            if (!words.length)
+                return false;
+            selection = { text, words, touch, device: event.get_source_device(), dragging: true };
+        } else if (touch !== selection.touch || event.get_source_device() !== selection.device) {
+            return false;
+        }
+        if (type === T.TOUCH_CANCEL) {
+            voice.selection = null;
+            this._voiceSync();
+            return true;
+        }
+        const label = this._voicePreview.clutter_text;
+        const [hit, x, y] = label.transform_stage_point(...event.get_coords());
+        const pos = hit ? label.coords_to_position(x, y) : -1;
+        if (pos >= 0) {
+            const index = Array.from(selection.text).slice(0, pos).join('').length;
+            const word = selection.words.findIndex(w => w.end >= index);
+            const current = word < 0 ? selection.words.length - 1 : word;
+            selection.anchor ??= current;
+            selection.first = Math.min(selection.anchor, current);
+            selection.last = Math.max(selection.anchor, current);
+            selection.range = [selection.words[selection.first].start, selection.words[selection.last].end];
+            voice.selection = selection;
+            voice.selectionChanged = false;
+        }
+        if (voice.selection && (type === T.TOUCH_END || type === T.BUTTON_RELEASE)) {
+            selection.dragging = false;
+            if (voice.state === 'recording')
+                this._voiceStopSegment(voice, 'select');
+            else
+                this._voiceSync();
+        } else {
+            this._voiceSync();
+        }
+        return true;
     }
 
     _swEditCommitted(tail, replacement) {
@@ -2317,7 +2700,7 @@ export class TabulaKeyboard {
             // A busy client can still report the pre-swipe text when the alternatives appear.
             // Wait only for this exact commit, never for an unrelated edit that happens to share its suffix.
             const before = await this._freshSurrounding(450, l.before);
-            if (this._swLast !== l || this._keySeq !== l.seq || !this.isOpen || this._destroyed ||
+            if (this._swLast !== l || this._keySeq !== l.seq || !this.isOpen || this._destroyed || this._voicePanel.visible ||
                 im.currentFocus !== focus || global.display.focus_window !== window ||
                 before !== expected || !this._swEditCommitted(l.word + ' ', w + ' '))
                 return;
@@ -2855,6 +3238,14 @@ export class TabulaKeyboard {
     }
 
     _onKeyRelease(btn, keyDef, event) {
+        if (!btn._down)
+            return;
+        if (keyDef.type === 'voice') {
+            btn._down = false;
+            if (event.type() === Clutter.EventType.TOUCH_END || event.type() === Clutter.EventType.BUTTON_RELEASE)
+                this._voiceStart();
+            return;
+        }
         if (keyDef.split) {
             if (!btn._splitDef)
                 return;
@@ -3214,7 +3605,7 @@ export class TabulaKeyboard {
 
         for (const btn of this._keyActors) {
             const def = btn._keyDef;
-            if (!def) continue;
+            if (!def || def.type === 'voice') continue;
 
             let targetLabel = def.label;
             let modType = null; // 'shift', 'altgr', 'both', 'fn'
@@ -3961,6 +4352,8 @@ export class TabulaKeyboard {
             btn.visible = btn._tsRank >= 0;
             btn.opacity = 0;
             btn.connect('clicked', () => {
+                if (this._voicePanel.visible)
+                    return;
                 if (this._swAltsActive()) {
                     const w = this._swLast.alts[btn._tsRank];
                     if (w)
@@ -4094,7 +4487,7 @@ export class TabulaKeyboard {
 
     _clipPaste() {
         const c = this._clip;
-        if (!c)
+        if (!c || this._voicePanel.visible)
             return;
         this._clip = null;
         this._clipSync();
@@ -4170,8 +4563,16 @@ export class TabulaKeyboard {
         this._emojiOpen = show;
         if (this._emojiPanel)
             this._emojiPanel.actor.visible = show;
-        this._rowsBox.opacity = show ? 0 : 255;
-        this._overlay.opacity = show ? 0 : 255;
+        this._syncKeyVisibility();
+    }
+
+    _syncKeyVisibility() {
+        const panel = this._voicePanel.visible;
+        // Dictation replaces the keyboard, but keeps its footprint and drag handle.
+        this._header.visible = this._rowsBox.visible = !panel;
+        this._keysBox.y_expand = panel;
+        this._rowsBox.opacity = this._emojiOpen ? 0 : 255;
+        this._overlay.opacity = this._emojiOpen || panel ? 0 : 255;
     }
 
     _emojiDrop() {
@@ -4470,9 +4871,11 @@ export class TabulaKeyboard {
         this._tsDetachStage();
         // A tap anywhere outside the keyboard may move the cursor
         this._tsStageId = global.stage.connect('captured-event', (stage, ev) => {
+            if (this._voiceSelectionEvent(ev))
+                return Clutter.EVENT_STOP;
             const t = ev.type();
             if (t === Clutter.EventType.KEY_PRESS) {
-                if (this._pendingSwipe || this._sw)
+                if (this._pendingSwipe || this._voice || this._sw)
                     this._invalidateRecognition();
                 this._swLast = null;
             }
@@ -5596,11 +5999,18 @@ export class TabulaKeyboard {
             this._updateModifierUI();
             this._updateLabels();
         }));
-        for (const key of ['swipe-typing', 'futo-swipe']) {
+        for (const key of ['swipe-typing', 'futo-swipe', 'futo-voice']) {
             this._settingsSignals.push(this._settings.connect(`changed::${key}`, () => {
-                this._pendingSwipe = null;
-                this._stopFutoSwipe();
-                this._startFutoSwipe();
+                if (key === 'futo-voice') {
+                    this._voiceEnd();
+                    this._resetGestureStates();
+                    this._buildKeyboardLayout();
+                    this._applyGeometry();
+                } else {
+                    this._pendingSwipe = null;
+                    this._stopFutoSwipe();
+                    this._startFutoSwipe();
+                }
             }));
         }
         const keys = [
@@ -5730,6 +6140,7 @@ export class TabulaKeyboard {
         this._clipSync();
         this._tsOnOpen();
         this.actor.show();
+        this._voiceSync();
         this._startFutoSwipe();
         if (!this.revealing) {
             this.actor.translation_y = 0;
@@ -5834,6 +6245,7 @@ export class TabulaKeyboard {
 
     destroy() {
         this._destroyed = true;
+        this._voiceEnd();
         this._stopFutoSwipe();
         for (const [object, id] of this._recognitionSignals)
             object.disconnect(id);

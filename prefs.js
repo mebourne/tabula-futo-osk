@@ -249,6 +249,9 @@ export default class TabulaOskPreferences extends ExtensionPreferences {
         smartGroup.add(switchRow(settings, 'futo-swipe',
             _('Powered by FUTO Swipe'),
             _('Prefer the separately installed FUTO helper for English swipe typing')));
+        smartGroup.add(switchRow(settings, 'futo-voice',
+            _('FUTO Voice dictation'),
+            _('Show a microphone button; requires the separate helper and model')));
 
         smartGroup.add(switchRow(settings, 'clipboard-chip',
             _('Paste button'),

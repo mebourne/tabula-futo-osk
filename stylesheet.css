@@ -78,6 +78,44 @@
     box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.32);
 }
 
+.tabula-osk-voice-layout {
+    spacing: 10px;
+}
+
+.tabula-osk-voice-panel {
+    padding: 12px 16px;
+    border-radius: 8px;
+    background-color: rgba(127, 127, 127, 0.14);
+    color: #f3f3f3;
+}
+
+.tabula-osk-light .tabula-osk-voice-panel {
+    color: #1f1f1f;
+}
+
+.tabula-osk-voice-status {
+    font-size: 14px;
+    font-weight: bold;
+    padding-bottom: 8px;
+}
+
+.tabula-osk-voice-preview {
+    font-size: 22px;
+}
+
+.tabula-osk-voice-actions {
+    min-width: 104px;
+    spacing: 4px;
+}
+
+.tabula-osk-key.tabula-osk-voice-action {
+    height: 36px;
+    font-size: 16px;
+}
+
+.tabula-osk-voice-action:insensitive {
+    opacity: 0.5;
+}
 
 /* Row containers */
 .tabula-osk-row {

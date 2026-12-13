@@ -32,6 +32,18 @@ eq('correct teh', TL.chooseCorrection('teh', freq), 'the');
 eq('correct recieve', TL.chooseCorrection('recieve', freq), 'receive');
 ok('known word left alone', freq.has('keyboard'));
 
+const draftWords = TL.dictationWords('🎙 café won’t ship yesterday');
+const finalDraft = "🎙 Café, won't ship yesterday. Later text.";
+const range = TL.dictationRange(draftWords, finalDraft, 1, 2);
+eq('dictation selection tolerates case and punctuation but preserves surroundings',
+    TL.dictationReplace(finalDraft, range, 'can arrive.'), '🎙 Café, can arrive yesterday. Later text.');
+eq('dictation selection refuses shifted or rewritten words',
+    TL.dictationRange(draftWords, '🎙 Café might ship yesterday.', 1, 2), null);
+eq('empty replacement preserves the draft', TL.dictationReplace(finalDraft, range, ''), finalDraft);
+eq('deleting words joins surrounding text once', TL.dictationDelete(finalDraft, range), '🎙 Café, yesterday. Later text.');
+eq('deleting the first word also drops its comma', TL.dictationDelete('Well, hello!', [0, 4]), 'hello!');
+eq('deleting the whole transcript leaves no punctuation', TL.dictationDelete('Hello!', [0, 5]), '');
+
 // ---- emoji data
 const groups = parseEmojiData(read('emoji-data.txt'));
 eq('emoji: nine groups', groups.length, 9);

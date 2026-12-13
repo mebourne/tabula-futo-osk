@@ -117,6 +117,15 @@ The sensitivity of both gestures can be set in pixels per character.
 * **Powered by FUTO Swipe (experimental):** [install the swipe helper and models](native/swipe.md), then enable **Swipe typing**
   and **Powered by FUTO Swipe** in Typing Help. On the built-in English US and Tablet layouts, Tabula prefers FUTO in supported
   text fields and falls back to its built-in recognizer if FUTO is unavailable. Other individual keys still send key events.
+* **FUTO Voice dictation (experimental, English):** [install the PipeWire helper and model](native/voice.md), then enable
+  **FUTO Voice dictation** in Typing Help. Tap the mic next to Space. The typing keys give way to the transcript and a column of actions.
+  **Stop** pauses recording without inserting. Tap a word or drag across several to select them, then **Delete** or **Replace**.
+  After speaking a replacement, select new words directly to keep editing, tap **Stop** to review, or **Continue** to dictate more.
+  **Use** inserts the draft into the focused text field. While recording, it finishes recognition and inserts in one tap.
+  **Cancel** discards the draft. Both return to the regular keyboard.
+  If focus changes while recording, the microphone stops and the last visible transcript stays in the draft until you use or discard it.
+  Dictation works locally in ordinary fields that expose surrounding text,
+  with Typing Booster and other IBus input modes off. No audio is saved, and the helper and model are not included in the extension ZIP.
 * **Emoji panel (Tablet layout):** the ☺ key to the left of the space bar swaps the keys for pages of emoji with category tabs and a
   recently-used tab. **ABC** brings the letters back.
 * **Paste button:** for three minutes after you copy some text, its first words appear as a button at the left of the
