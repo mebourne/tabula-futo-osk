@@ -582,7 +582,7 @@ export class TabulaKeyboard {
         this._setupDragging(this._handleBox);
         this.actor.add_child(this._handleBox);
 
-        // Header row: [layout] [suggestions ...] [Cfg Dock Norm X]
+        // Header row: layout, suggestions, placement, width and close
         // (_buildSuggestBar puts the suggestion bar between the two button groups)
         this._header = new St.BoxLayout({
             style_class: 'tabula-osk-header',
@@ -617,8 +617,7 @@ export class TabulaKeyboard {
 
         // Dock toggle button
         this._dockToggleBtn = new St.Button({
-            label: this._isDocked ? '[Dock]' : '[Float]',
-            style_class: 'tabula-osk-header-btn',
+            style_class: 'tabula-osk-header-btn tabula-osk-header-mode',
             reactive: true,
             can_focus: false,
         });
@@ -636,8 +635,7 @@ export class TabulaKeyboard {
 
         // Full-width strut toggle button
         this._widthToggleBtn = new St.Button({
-            label: this._dockFullStrip ? '[Full]' : '[Norm]',
-            style_class: 'tabula-osk-header-btn',
+            style_class: 'tabula-osk-header-btn tabula-osk-header-mode',
             reactive: true,
             can_focus: false,
         });
@@ -666,7 +664,8 @@ export class TabulaKeyboard {
 
         // Close button
         const closeBtn = new St.Button({
-            label: '[X]',
+            child: new St.Icon({ icon_name: 'window-close-symbolic', icon_size: 14 }),
+            accessible_name: 'Hide keyboard',
             style_class: 'tabula-osk-header-btn',
             reactive: true,
             can_focus: false,
@@ -683,24 +682,23 @@ export class TabulaKeyboard {
     }
 
     _getLayoutLabelText() {
-        if (this._currentLayoutKey === 'custom') return '[CUSTOM]';
-        const shown = { phone: "tablet" }[this._currentLayoutKey] || this._currentLayoutKey;
-        return `[${shown.toUpperCase()}]`;
+        return { phone: 'Tablet', custom: 'Custom' }[this._currentLayoutKey] ?? this._currentLayoutKey.toUpperCase();
     }
 
     _getWidthLabel() {
         if (!this._dockFullStrip)
-            return '[Norm]';
+            return 'Normal';
         let centered = false;
         try {
             centered = this._settings.get_boolean('full-strip-centered-keys');
         } catch (e) {}
-        return centered ? '[Full-C]' : '[Full]';
+        return centered ? 'Centered' : 'Full';
     }
 
     _updateHeaderButtons() {
         if (this._dockToggleBtn) {
-            this._dockToggleBtn.label = this._isDocked ? '[Dock]' : '[Float]';
+            this._dockToggleBtn.label = this._isDocked ? 'Docked' : 'Floating';
+            this._dockToggleBtn.accessible_name = this._isDocked ? 'Docked. Switch to floating' : 'Floating. Switch to docked';
             if (this._isDocked) {
                 this._dockToggleBtn.add_style_class_name('active');
             } else {
@@ -714,12 +712,6 @@ export class TabulaKeyboard {
                 this._widthToggleBtn.add_style_class_name('active');
             } else {
                 this._widthToggleBtn.remove_style_class_name('active');
-            }
-
-            if (!this._isDocked) {
-                this._widthToggleBtn.add_style_class_name('tabula-osk-header-btn-disabled');
-            } else {
-                this._widthToggleBtn.remove_style_class_name('tabula-osk-header-btn-disabled');
             }
         }
     }

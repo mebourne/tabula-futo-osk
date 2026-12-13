@@ -28,7 +28,7 @@
     box-shadow: none;
 }
 
-/* Header toolbar (layout button, word suggestions, Cfg/Dock/Norm/X) */
+/* Header toolbar */
 .tabula-osk-header {
     height: 34px;
     margin-bottom: 2px;
@@ -51,37 +51,33 @@
 }
 
 .tabula-osk-header-btn {
-    min-width: 32px;
-    height: 24px;
-    border-radius: 6px;
-    color: #ffffff;
-    font-size: 15px;
-    font-weight: bold;
+    min-width: 20px;
+    height: 28px;
+    border-radius: 8px;
+    color: #e6e6eb;
     text-align: center;
-    background-color: transparent;
+    background-color: rgba(255, 255, 255, 0.08);
     padding: 0 6px;
     margin: 0 2px;
 }
 
+.tabula-osk-header-mode {
+    min-width: 52px;
+}
+
+.tabula-osk-header-btn.active {
+    background-color: rgba(89, 156, 218, 0.22);
+    color: #d6eaff;
+}
+
 .tabula-osk-header-btn:hover {
-    background-color: rgba(255, 255, 255, 0.16);
-    color: #ffffff;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
 }
 
 .tabula-osk-header-btn:active {
-    background-color: rgba(255, 255, 255, 0.26);
+    box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.32);
 }
 
-.tabula-osk-header-btn.active,
-.tabula-osk-header-btn-active {
-    background-color: rgba(0, 120, 212, 0.45);
-    color: #bfe8ff;
-    border: 1px solid rgba(0, 150, 255, 0.7);
-}
-
-.tabula-osk-header-btn-disabled {
-    opacity: 0.45;
-}
 
 /* Row containers */
 .tabula-osk-row {
@@ -492,10 +488,15 @@
 
 .tabula-osk-theme-material.tabula-osk-light .tabula-osk-header-btn {
     color: #44474e;
+    background-color: rgba(0, 0, 0, 0.055);
 }
 
 .tabula-osk-theme-material.tabula-osk-light .tabula-osk-header-btn:hover {
-    background-color: rgba(0, 0, 0, 0.08);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2);
+}
+
+.tabula-osk-theme-material.tabula-osk-light .tabula-osk-header-btn:active {
+    box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.28);
 }
 
 .tabula-osk-theme-material.tabula-osk-light .tabula-osk-header-btn.active {
