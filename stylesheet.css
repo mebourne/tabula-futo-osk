@@ -576,6 +576,20 @@
     font-weight: bold;
 }
 
+.tabula-osk-modifier-lock-bar {
+    height: 3px;
+    border-radius: 2px;
+    background-color: #ffffff;
+}
+
+.tabula-osk-theme-material .tabula-osk-modifier-lock-bar {
+    background-color: #062e6f;
+}
+
+.tabula-osk-theme-material.tabula-osk-light .tabula-osk-modifier-lock-bar {
+    background-color: #ffffff;
+}
+
 /* Split key (▲ over ▼): outer button invisible, each half drawn as a small key */
 .tabula-osk-key.tabula-osk-split,
 .tabula-osk-key.tabula-osk-split:hover,

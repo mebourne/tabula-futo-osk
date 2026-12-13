@@ -423,11 +423,12 @@ export class TabulaKeyboard {
         this._leftCtrlActive = false;
         this._rightCtrlActive = false;
         this.altActive = false;
-        // Super: tracciamento stato fisico vs sistema
+        this.superActive = false;
+        this._modifierLocks = new Set();
         this._superDown = false;
+        this._superUsed = false;
         this._superSent = false;
         this._superCode = SUPER_KEYCODE;
-        this._superFallbackId = 0;
         this._destroyed = false;
         this._enterDelegate = null;
         this._isoEnter = null;
@@ -477,7 +478,7 @@ export class TabulaKeyboard {
         this._futoRetryAt = 0;
         this._typed = null;          // text typed since the cursor was last moved (null = unknown)
         this._autoShift = false;     // Shift was turned on by auto-capitalization
-        this._shiftSent = false;     // Shift is physically held for the current key
+        this._shiftSent = 0;         // Shift keycode held for the current key
         this._acSuppressSeq = -1;
         this._lastSpaceUs = 0;
         this._lastSpaceSeq = -1;
@@ -1256,13 +1257,17 @@ export class TabulaKeyboard {
         this._hintActors.push(hint);
     }
 
-    // Sticky Alt on/off (Alt key, or long-press on a Super key with lpAlt)
-    _toggleAlt() {
-        this.altActive = !this.altActive;
-        if (this.altActive)
-            this._input.pressKey(56);
-        else
-            this._input.releaseKey(56);
+    // Alt key, or long-press on a Super key with lpAlt
+    _toggleAlt(code = 56) {
+        this._modifierLocks.delete('altActive');
+        if (this.altActive) {
+            this._input.releaseKey(this._activeAltCode);
+            this.altActive = false;
+        } else {
+            this._activeAltCode = code;
+            this._input.pressKey(code);
+            this.altActive = true;
+        }
         this._updateModifierUI();
     }
 
@@ -1286,7 +1291,7 @@ export class TabulaKeyboard {
 
     _lpEligible(btn) {
         return this._longPressOn() && !!btn._longpress && !this.fnActive &&
-            !this._leftCtrlActive && !this._rightCtrlActive && !this.altActive && !this._superDown;
+            !this._shortcutMods() && !this.altgrActive;
     }
 
     _lpItems(btn) {
@@ -1422,6 +1427,20 @@ export class TabulaKeyboard {
 
         btn._keyDef = keyDef;
         this._keyActors.push(btn);
+
+        const { type, code, label } = keyDef;
+        btn._modifierState = type === 'super' ? 'superActive' :
+            type === 'alt' || code === 56 ? 'altActive' :
+            code === 29 ? '_leftCtrlActive' : code === 97 ? '_rightCtrlActive' :
+            type === 'altgr' ? 'altgrActive' :
+            type === 'shift' || code === 42 || code === 54 ? 'shiftActive' :
+            type === 'fn_toggle' || label === 'FN' ? 'fnActive' : null;
+        if (btn._modifierState) {
+            btn._modifierLockBar = new St.Widget({
+                style_class: 'tabula-osk-modifier-lock-bar', reactive: false, visible: false,
+            });
+            this._overlay.add_child(btn._modifierLockBar);
+        }
 
         if (keyDef.fn) {
             btn._fnKey = { ...keyDef, ...keyDef.fn };
@@ -1680,16 +1699,6 @@ export class TabulaKeyboard {
         }
     }
 
-    // Super: attivazione fisica su sistema per combo
-    _engageSuper() {
-        // Another key while Super is held: a Super combo, not an Alt long-press
-        this._superLpCancel();
-        if (this._superDown && !this._superSent) {
-            this._input.pressKey(this._superCode);
-            this._superSent = true;
-        }
-    }
-
     _onKeyPress(btn, keyDef, event) {
         if (keyDef.type === 'voice') {
             btn._down = btn.reactive;
@@ -1710,29 +1719,28 @@ export class TabulaKeyboard {
         this._updateKeyStyle(btn, true);
         this._playSound();
 
-        // Super combo: invio immediato al sistema
-        if (this._superDown && keyDef.type !== 'super' && keyDef.type !== 'fn_toggle' && keyDef.label !== 'FN') {
-            this._engageSuper();
-        }
+        if (keyDef.type !== 'super' && this._superLp && !this._superLp.fired)
+            this._superLpCancel();
 
         // Emoji key: the panel opens on release
         if (keyDef.type === 'emoji')
             return;
 
-        // Super: tap al rilascio, hold per combo
+        // Tap to arm Super, or hold it with another key for a chord.
         if (keyDef.type === 'super') {
             this._superDown = true;
-            this._superSent = false;
+            this._superUsed = false;
+            btn._modifierHold = { seq: this._keySeq, time: this._eventTime(event) };
             this._superCode = keyDef.code || SUPER_KEYCODE;
             this._superLpCancel();
             // Alt latched: a tap on this key just unlatches it (handled on release)
             this._superUnlatch = !!(keyDef.lpAlt && this.altActive);
-            if (keyDef.lpAlt && this._longPressOn() && !this._superUnlatch) {
+            if (keyDef.lpAlt && this._longPressOn() && !this._superUnlatch && !this.superActive) {
                 const delay = Math.max(150, this._settings.get_int('long-press-delay') || 350);
                 const st = { t0: this._eventTime(event), delay, fired: false, timer: 0 };
                 st.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
                     st.timer = 0;
-                    if (this._superLp === st && this._superDown && !this._superSent && !this._destroyed) {
+                    if (this._superLp === st && this._superDown && !this._superUsed && !this._destroyed) {
                         st.fired = true;
                         this._toggleAlt();
                         this._playSound();
@@ -1759,7 +1767,15 @@ export class TabulaKeyboard {
             } else {
                 this._input.releaseKey(keyDef.code);
             }
+            this._trackModifierHold(btn, isLeft ? '_leftCtrlActive' : '_rightCtrlActive', event);
             this._updateModifierUI();
+            this._updateKeyStyle(btn, false);
+            return;
+        }
+
+        if (keyDef.type === 'alt' || keyDef.code === 56) {
+            this._toggleAlt(keyDef.code || 56);
+            this._trackModifierHold(btn, 'altActive', event);
             this._updateKeyStyle(btn, false);
             return;
         }
@@ -1783,6 +1799,7 @@ export class TabulaKeyboard {
         // FN Toggle Key
         if (keyDef.type === 'fn_toggle' || keyDef.label === 'FN') {
             this.fnActive = !this.fnActive;
+            this._trackModifierHold(btn, 'fnActive', event);
             this._updateModifierUI();
             this._updateLabels();
             return;
@@ -1792,7 +1809,7 @@ export class TabulaKeyboard {
             // Keep the key sent at press time even if another finger toggles Fn.
             keyDef = btn._pressedFnKey = btn._fnKey;
             if (keyDef.type === 'fn') {
-                this._input.pressKey(keyDef.code);
+                this._pressRegular(keyDef);
                 this._startKeyRepeat(keyDef);
                 return;
             }
@@ -1802,17 +1819,23 @@ export class TabulaKeyboard {
         const typedLabel = btn.label;
         const isAutoPairs = this._settings.get_boolean('smart-auto-pairs');
         const closingPairs = { ')': '(', ']': '[', '}': '{', '"': '"', '»': '«', "'": "'" };
-        if (isAutoPairs && this._smartPairStack.length > 0 && this._smartPairStack[this._smartPairStack.length - 1] === typedLabel) {
+        if (isAutoPairs && !this._shortcutMods() && this._smartPairStack.length > 0 && this._smartPairStack[this._smartPairStack.length - 1] === typedLabel) {
             this._smartPairStack.pop();
             this._input.tapKey(106); // Move cursor past closer
             this._input.tapKey(57);  // Insert space
 
             // One-shot auto-release for active modifiers
             this._trkUnknown();
-            if (this._releaseOneShotMods()) {
-                this._updateModifierUI();
-                this._updateLabels();
-            }
+            this._finishModifiers();
+            return;
+        }
+
+        // A modified Space or Backspace is a keystroke, not an editing gesture.
+        if (['space', 'backspace'].includes(keyDef.type) &&
+            (this._shortcutMods() || this._shiftAll() || this.altgrActive)) {
+            btn._editKeyChord = true;
+            this._pressRegular(keyDef);
+            this._startKeyRepeat(keyDef);
             return;
         }
 
@@ -1838,12 +1861,14 @@ export class TabulaKeyboard {
         if (keyDef.type === 'shift' || keyDef.code === 42 || keyDef.code === 54) {
             const now = GLib.get_monotonic_time();
             const phone = !!(this._layout && this._layout.longPress);
+            const autoShift = this._autoShift;
             if (phone && this.capsActive) {
                 // Phone style: Shift turns Caps Lock off again
                 this.capsActive = false;
                 this._input.tapKey(58);
                 this.shiftActive = false;
-            } else if (phone && !this._autoShift && this.shiftActive && now - this._lastShiftTapUs < 400000) {
+            } else if (phone && !this._autoShift && this.shiftActive &&
+                       !this._modifierLocks.has('shiftActive') && now - this._lastShiftTapUs < 400000) {
                 // Phone style: double-tap Shift = Caps Lock
                 this.shiftActive = false;
                 this.capsActive = true;
@@ -1856,6 +1881,7 @@ export class TabulaKeyboard {
             this._acSuppressSeq = this._keySeq;
             this._lastShiftTapUs = now;
             this._activeShiftCode = keyDef.code || 42;
+            this._trackModifierHold(btn, 'shiftActive', event, autoShift);
             this._updateModifierUI();
             this._updateLabels();
             return;
@@ -1876,21 +1902,9 @@ export class TabulaKeyboard {
             } else {
                 this._input.releaseKey(100);
             }
+            this._trackModifierHold(btn, 'altgrActive', event);
             this._updateModifierUI();
             this._updateLabels();
-            return;
-        }
-
-        // Alt toggle ON/OFF behavior
-        if (keyDef.type === 'alt' || keyDef.code === 56) {
-            this.altActive = !this.altActive;
-            if (this.altActive) {
-                this._input.pressKey(keyDef.code || 56);
-            } else {
-                this._input.releaseKey(keyDef.code || 56);
-            }
-            this._updateModifierUI();
-            this._updateKeyStyle(btn, false);
             return;
         }
 
@@ -1928,7 +1942,7 @@ export class TabulaKeyboard {
 
     _swEligible(btn) {
         return this._swOn() && this._isLetterDef(btn._keyDef) && !this.fnActive &&
-            !this._leftCtrlActive && !this._rightCtrlActive && !this.altActive && !this._superDown &&
+            !this._shortcutMods() && !this.altgrActive &&
             (this._inTerminal() ? this._swTerminalAllowed() : this._fieldTypeAllowed());
     }
 
@@ -2649,10 +2663,7 @@ export class TabulaKeyboard {
         this._lastCorrection = null;
         this._lastSpaceUs = GLib.get_monotonic_time();
         this._lastSpaceSeq = this._keySeq;
-        if (this._releaseOneShotMods()) {
-            this._updateModifierUI();
-            this._updateLabels();
-        }
+        this._finishModifiers();
         this._acUpdate();
     }
 
@@ -2772,35 +2783,79 @@ export class TabulaKeyboard {
         return this.shiftActive && !this._autoShift;
     }
 
+    _shortcutMods() {
+        return this._leftCtrlActive || this._rightCtrlActive || this.altActive || this._superForChord();
+    }
+
+    _superForChord() {
+        return this.superActive || (this._superDown && !this._superUnlatch && !this._superLp?.fired);
+    }
+
     _pressRegular(keyDef) {
+        // Sending Super only as part of a chord avoids a standalone overview shortcut.
+        if (this._superForChord() && !this._superSent) {
+            this._input.pressKey(this._superCode);
+            this._superSent = true;
+            this._superUsed = this._superDown;
+        }
         let shift = this.shiftActive && (!this._autoShift || this._isLetterDef(keyDef));
         // `invShift`: the key's own symbol is the shifted one of its key code (| on the \ key)
         if (keyDef.invShift)
             shift = !shift;
         if (shift) {
-            this._input.pressKey(this._activeShiftCode || 42);
-            this._shiftSent = true;
+            this._shiftSent = this._activeShiftCode;
+            this._input.pressKey(this._shiftSent);
         }
         this._input.pressKey(keyDef.code);
     }
 
-    // One-shot Shift/AltGr end after a typed character
-    _releaseOneShotMods() {
-        let changed = false;
+    _trackModifierHold(btn, state, event, autoShift = false) {
+        this._modifierLocks.delete(state);
+        btn._modifierHold = this[state] || autoShift ? { state, autoShift, seq: this._keySeq, time: this._eventTime(event) } : null;
+    }
+
+    _modifierWasHeld(press, event) {
+        if (!press || press.seq !== this._keySeq || !press.time || this._settings.get_boolean('keep-modifiers-active'))
+            return false;
+        const type = event.type();
+        const time = this._eventTime(event);
+        const elapsed = (time - press.time) >>> 0;
+        return time && (type === Clutter.EventType.TOUCH_END || type === Clutter.EventType.BUTTON_RELEASE) &&
+            elapsed >= Math.max(150, this._settings.get_int('long-press-delay') || 350);
+    }
+
+    // End physical Shift/Super for this key, then clear modifiers that were tapped.
+    _finishModifiers(reset = false) {
         if (this._shiftSent)
-            this._input.releaseKey(this._activeShiftCode || 42);
-        this._shiftSent = false;
-        if (this.shiftActive) {
+            this._input.releaseKey(this._shiftSent);
+        this._shiftSent = 0;
+        if (this._superSent)
+            this._input.releaseKey(this._superCode);
+        this._superSent = false;
+        if (reset)
+            this._modifierLocks.clear();
+        const clear = reset || !this._settings.get_boolean('keep-modifiers-active');
+        let changed = false;
+        if (this.shiftActive && (this._autoShift || (clear && !this._modifierLocks.has('shiftActive')))) {
             this.shiftActive = false;
             this._autoShift = false;
             changed = true;
         }
-        if (this.altgrActive) {
-            this._input.releaseKey(100);
-            this.altgrActive = false;
-            changed = true;
+        if (clear) {
+            for (const [state, code] of [['_leftCtrlActive', 29], ['_rightCtrlActive', 97],
+                ['altActive', this._activeAltCode], ['altgrActive', 100], ['fnActive', 0], ['superActive', 0]]) {
+                if (!this[state] || this._modifierLocks.has(state))
+                    continue;
+                if (code)
+                    this._input.releaseKey(code);
+                this[state] = false;
+                changed = true;
+            }
         }
-        return changed;
+        if (changed) {
+            this._updateModifierUI();
+            this._updateLabels();
+        }
     }
 
     _startGesture(type, btn, event) {
@@ -3081,6 +3136,7 @@ export class TabulaKeyboard {
                         this._input.tapCombo(mods, code);
                     else
                         this._input.tapKey(code);
+                    this._finishModifiers();
                 } else if (choice) {
                     this._commitChar(choice);
                 }
@@ -3172,9 +3228,12 @@ export class TabulaKeyboard {
 
     _onBackspaceTap() {
         // Backspace right after an autocorrection puts the original word back
-        if (this._tryRevertCorrection())
+        if (this._tryRevertCorrection()) {
+            this._finishModifiers();
             return;
+        }
         this._input.tapKey(14);
+        this._finishModifiers();
         this._tsOnBackspace();
         this._trkBackspace();
         if (this._smartPairStack.length > 0) {
@@ -3294,6 +3353,16 @@ export class TabulaKeyboard {
         btn._down = false;
         btn.remove_style_pseudo_class('pressed');
         this._updateKeyStyle(btn, false);
+        const hold = btn._modifierHold;
+        btn._modifierHold = null;
+        const heldModifier = this._modifierWasHeld(hold, event);
+        if (heldModifier && hold.state && (this[hold.state] || hold.autoShift)) {
+            this[hold.state] = true;
+            this._modifierLocks.add(hold.state);
+            this._updateModifierUI();
+            if (hold.autoShift)
+                this._updateLabels();
+        }
 
         if (keyDef.type === 'emoji') {
             if (wasDown)
@@ -3307,11 +3376,14 @@ export class TabulaKeyboard {
             if (keyDef.type === 'fn') {
                 this._stopKeyRepeat();
                 this._input.releaseKey(keyDef.code);
+                this._finishModifiers();
                 return;
             }
         }
 
-        if (keyDef.type === 'space') {
+        const editKeyChord = btn._editKeyChord;
+        btn._editKeyChord = false;
+        if (keyDef.type === 'space' && !editKeyChord) {
             this._stopKeyRepeat();
             if (this._spaceDrifting) {
                 this._spaceDrifting = false;
@@ -3326,7 +3398,7 @@ export class TabulaKeyboard {
             return;
         }
 
-        if (keyDef.type === 'backspace') {
+        if (keyDef.type === 'backspace' && !editKeyChord) {
             this._stopKeyRepeat();
             if (this._backspaceSwiping) {
                 this._backspaceSwiping = false;
@@ -3343,35 +3415,39 @@ export class TabulaKeyboard {
 
         if (keyDef.type === 'super') {
             if (!this._superDown) return;
-            const code = this._superCode || SUPER_KEYCODE;
+            this._superDown = false;
             const st = this._superLpCancel();
+            const unlatch = this._superUnlatch;
+            this._superUnlatch = false;
+            if (this._superUsed || event.type() === Clutter.EventType.TOUCH_CANCEL)
+                return;
             if (st && st.fired) {
                 // Held: Alt was latched. A late timer on a quick tap (busy Shell) is undone.
                 const t1 = this._eventTime(event);
                 const quick = st.t0 && t1 && t1 >= st.t0 && t1 - st.t0 < st.delay;
-                this._superDown = false;
-                this._superSent = false;
-                if (!quick)
+                if (!quick) {
+                    if (heldModifier && this.altActive) {
+                        this._modifierLocks.add('altActive');
+                        this._updateModifierUI();
+                    }
                     return;
+                }
                 this._toggleAlt();
-                this._tapSuperAlone(code);
-                return;
             }
-            const unlatch = this._superUnlatch;
-            this._superUnlatch = false;
-            if (this._superSent) {
-                // Super combo: chiusura combinazione
-                this._input.releaseKey(code);
-            } else if (unlatch) {
+            if (unlatch) {
                 // Tap while Alt latched: back to normal (no Super tap)
                 if (this.altActive)
                     this._toggleAlt();
             } else {
-                // Super singolo: esecuzione tap al rilascio
-                this._tapSuperAlone(code);
+                if (heldModifier && !this._modifierLocks.has('superActive')) {
+                    this.superActive = true;
+                    this._modifierLocks.add('superActive');
+                } else {
+                    this.superActive = !this.superActive;
+                    this._modifierLocks.delete('superActive');
+                }
+                this._updateModifierUI();
             }
-            this._superDown = false;
-            this._superSent = false;
             return;
         }
 
@@ -3389,11 +3465,11 @@ export class TabulaKeyboard {
         const typedLabel = btn.label;
         this._tsOnKey(keyDef, typedLabel);
         this._trkOnKey(keyDef, typedLabel);
-        const isAutoPairs = this._settings.get_boolean('smart-auto-pairs');
+        const isAutoPairs = !this._shortcutMods() && this._settings.get_boolean('smart-auto-pairs');
         const openingPairs = { '(': ')', '[': ']', '{': '}', '"': '"', '«': '»', "'": "'" };
 
         // Rilascio automatico modificatori
-        const modifiersChanged = this._releaseOneShotMods();
+        this._finishModifiers();
 
         // Smart auto-closing
         if (isAutoPairs && openingPairs[typedLabel]) {
@@ -3405,10 +3481,6 @@ export class TabulaKeyboard {
             });
         }
 
-        if (modifiersChanged) {
-            this._updateModifierUI();
-            this._updateLabels();
-        }
         this._acUpdate();
     }
 
@@ -3444,6 +3516,8 @@ export class TabulaKeyboard {
 
         if (this._keyActors) {
             for (const b of this._keyActors) {
+                b._editKeyChord = false;
+                b._modifierHold = null;
                 if (b._pressedFnKey) {
                     this._input.releaseKey(b._pressedFnKey.code);
                     b._pressedFnKey = null;
@@ -3460,38 +3534,6 @@ export class TabulaKeyboard {
             this._isoEnter.remove_style_pseudo_class('pressed');
             this._updateKeyStyle(this._isoEnter, false);
         }
-    }
-
-    _overviewTarget() {
-        try {
-            if (Main.overview.visibleTarget !== undefined)
-                return !!Main.overview.visibleTarget;
-            return !!Main.overview.visible;
-        } catch (e) {
-            return false;
-        }
-    }
-
-    // Super singolo: tap standard o fallback panoramica Shell
-    _tapSuperAlone(code) {
-        const before = this._overviewTarget();
-        this._input.tapKey(code);
-
-        if (this._superFallbackId) {
-            GLib.source_remove(this._superFallbackId);
-            this._superFallbackId = 0;
-        }
-        this._superFallbackId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
-            this._superFallbackId = 0;
-            if (this._destroyed) return GLib.SOURCE_REMOVE;
-            try {
-                if (!Main.overview.isDummy && this._overviewTarget() === before)
-                    Main.overview.toggle();
-            } catch (e) {
-                console.warn('[TabulaOSK] Overview fallback failed:', e.message);
-            }
-            return GLib.SOURCE_REMOVE;
-        });
     }
 
     _startKeyRepeat(keyDef) {
@@ -3592,12 +3634,13 @@ export class TabulaKeyboard {
             }
         }
 
-        // Alt indicator
+        // Alt and Super indicators
         for (const btn of this._keyActors) {
             const def = btn._keyDef;
             if (!def) continue;
-            if (def.type === 'alt' || def.code === 56 || def.lpAlt) {
-                if (this.altActive) btn.add_style_class_name('tabula-osk-key-active');
+            if (def.type === 'alt' || def.code === 56 || def.type === 'super') {
+                const active = def.type === 'super' ? this.superActive || (def.lpAlt && this.altActive) : this.altActive;
+                if (active) btn.add_style_class_name('tabula-osk-key-active');
                 else btn.remove_style_class_name('tabula-osk-key-active');
             }
             if (def.lpAlt) {
@@ -3605,6 +3648,10 @@ export class TabulaKeyboard {
                 btn.label = this.altActive ? 'Alt' : def.label;
                 if (btn._hintActor)
                     btn._hintActor.visible = !this.altActive;
+            }
+            if (btn._modifierLockBar) {
+                const state = def.lpAlt && this.altActive ? 'altActive' : btn._modifierState;
+                btn._modifierLockBar.visible = this._modifierLocks.has(state);
             }
         }
 
@@ -4151,6 +4198,14 @@ export class TabulaKeyboard {
                     btn._baseRadius = radius;
                     btn._baseMarginRight = marginRight;
                     this._updateKeyStyle(btn, false);
+
+                    if (btn._modifierLockBar) {
+                        const barWidth = Math.round(Math.min(22, kw * 0.42));
+                        const barTop = Math.round(keyHeight / 2 + this._fontSizeFor(btn) / 2 + 3);
+                        btn._modifierLockBar.set_width(barWidth);
+                        btn._modifierLockBar.set_position(row.xs[i] + Math.round((kw - barWidth) / 2),
+                            row.top + Math.min(barTop, keyHeight - 6));
+                    }
 
                     // Long-press symbol shown small in the top-right corner
                     if (btn._hintActor) {
@@ -4863,8 +4918,7 @@ export class TabulaKeyboard {
         this._tsLastTypeUs = now;
 
         const t = keyDef.type;
-        const mods = this._leftCtrlActive || this._rightCtrlActive || this.altActive || this._superDown;
-        if (mods) {
+        if (this._shortcutMods()) {
             this._tsUnknown();
             return;
         }
@@ -5481,8 +5535,7 @@ export class TabulaKeyboard {
     }
 
     _trkOnKey(keyDef, label) {
-        const mods = this._leftCtrlActive || this._rightCtrlActive || this.altActive || this._superDown;
-        if (mods) {
+        if (this._shortcutMods()) {
             this._trkUnknown();
             return;
         }
@@ -5573,10 +5626,7 @@ export class TabulaKeyboard {
         if (AC_TERMINATORS.has(ch))
             this._nwLearnAt(before);
         this._trkAppend(ch);
-        if (this._releaseOneShotMods()) {
-            this._updateModifierUI();
-            this._updateLabels();
-        }
+        this._finishModifiers();
         if (AC_TERMINATORS.has(ch))
             this._acMaybeCorrect(before, ch);
         this._acUpdate();
@@ -5600,10 +5650,12 @@ export class TabulaKeyboard {
             this._tsPlay([{ code: 14, shift: false }, this._tsKeyFor('.'), { code: 57, shift: false }]);
             this._trkSet(typed.slice(0, -1) + '. ');
             this._tsReset(false);
+            this._finishModifiers();
             this._acUpdate(true);
             return;
         }
         this._input.tapKey(57);
+        this._finishModifiers();
         this._tsOnSpace();
         this._lastSpaceUs = now;
         this._lastSpaceSeq = this._keySeq;
@@ -6273,32 +6325,12 @@ export class TabulaKeyboard {
         this._deadZoneDropAll();
         this._resetGestureStates();
         this._stopKeyRepeat();
+        this._finishModifiers(true);
         this._input.releaseAll();
         this._superLpCancel();
         this._superDown = false;
-        this._superSent = false;
         this._enterDelegate = null;
-        if (this._leftCtrlActive) {
-            this._input.releaseKey(29);
-            this._leftCtrlActive = false;
-        }
-        if (this._rightCtrlActive) {
-            this._input.releaseKey(97);
-            this._rightCtrlActive = false;
-        }
-        if (this.shiftActive) {
-            this._input.releaseKey(this._activeShiftCode || 42);
-            this.shiftActive = false;
-        }
-        this._autoShift = false;
-        this._shiftSent = false;
-        if (this.altActive) {
-            this._input.releaseKey(56);
-            this.altActive = false;
-        }
         this._trkUnknown();
-        this._updateModifierUI();
-        this._updateLabels();
         this._tsOnClose();
         this.isOpen = false;
         this.actor.hide();
@@ -6382,10 +6414,6 @@ export class TabulaKeyboard {
         }
         this._stopKeyRepeat();
         this._superLpCancel();
-        if (this._superFallbackId) {
-            GLib.source_remove(this._superFallbackId);
-            this._superFallbackId = 0;
-        }
 
         if (this._restackedId) {
             global.display.disconnect(this._restackedId);

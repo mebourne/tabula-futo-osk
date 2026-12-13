@@ -84,10 +84,10 @@ and the *Atkinson Hyperlegible Next* font for the default key labels. If that fo
   On the US layout, Fn also switches ◀ / ▶ to Home / End and ▲ / ▼ to Page Up / Page Down.
   Combinations such as `Ctrl+Alt+Del` and `Super+key` work.
 * **Built-in layouts:** US (ANSI) and **Tablet (US, Gboard style)**: a touch layout
-  laid out like Gboard's tablet keyboard: `` ` `` and the number row ending in `Backspace`; `Tab` (hold for `Esc`) and `|` (Shift for `\`) around the top letter row; `Caps Lock` and `Enter` (→) around the home row; `Shift` on both sides with `,` `.` beside `m` (hold `,` for the emoji chooser in GTK apps, hold `.` for `./` `../` `~/` `.com`); and `Ctrl` `❖` `/` `Space` `▲` `▼` at the bottom (slide on Space for Left/Right). Tap `❖` for Super, long-press it for a sticky `Alt` (tap it again to release). Long-press `▲`/`▼` for Page Up/Down (▼ starts on Page Down), or Shift+Page Up/Down to scroll a terminal's history.
-* **Modifier behavior:** each key can work as a normal key (hold) or as an on/off switch (latch).
+  laid out like Gboard's tablet keyboard: `` ` `` and the number row ending in `Backspace`; `Tab` (hold for `Esc`) and `|` (Shift for `\`) around the top letter row; `Caps Lock` and `Enter` (→) around the home row; `Shift` on both sides with `,` `.` beside `m` (hold `,` for the emoji chooser in GTK apps, hold `.` for `./` `../` `~/` `.com`); and `Ctrl` `❖` `/` `Space` `▲` `▼` at the bottom (slide on Space for Left/Right). Tap `❖` for Super or long-press it for `Alt`. Long-press `▲`/`▼` for Page Up/Down (▼ starts on Page Down), or Shift+Page Up/Down to scroll a terminal's history.
+* **Modifier behavior:** tap Shift, Ctrl, Alt, AltGr, Super or Fn for one use, or hold to lock it until tapped again. Turn on **Keep modifiers active** in the layout settings to lock them with a tap instead. On Tablet, hold the Super key from idle to lock Alt, or tap then hold it to lock Super. Closing the keyboard clears these modifiers. Caps Lock stays a lock.
 * **Modified-key highlight:** while Shift, AltGr or Fn is active, the keys that change symbol are colored. The colors can be changed.
-* **Super key:** a tap opens the Activities overview, and holding it with another key sends the combination.
+* **Super key (Win):** tap it and then tap another key, or hold it while tapping another key, to send the shortcut. Tapping it on its own does not open Activities.
 * **Key repeat:** keys repeat when held (keys with a long-press popup open that instead), with adjustable start delay and speed.
 * **Sound feedback:** an optional soft click on each key press.
 

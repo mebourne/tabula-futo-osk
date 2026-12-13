@@ -459,6 +459,8 @@ export default class TabulaOskPreferences extends ExtensionPreferences {
         layoutGroup.add(layoutRow);
         layoutGroup.add(switchRow(settings, 'swap-caps-left-ctrl',
             _('Swap Caps Lock and left Ctrl'), _('Swap these two keys on the on-screen keyboard only')));
+        layoutGroup.add(switchRow(settings, 'keep-modifiers-active',
+            _('Keep modifiers active'), _('Keep modifiers on until tapped again. When off, tap for one use or hold to lock.')));
 
         // Which layouts the layout button in the keyboard header cycles through.
         // Italian is not offered; if it is already in the list it is kept as is.

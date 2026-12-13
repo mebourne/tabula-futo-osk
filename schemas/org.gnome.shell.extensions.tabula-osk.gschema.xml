@@ -73,6 +73,10 @@
       <default>false</default>
       <summary>Swap the on-screen Caps Lock and left Ctrl keys</summary>
     </key>
+    <key name="keep-modifiers-active" type="b">
+      <default>false</default>
+      <summary>Keep Shift, Ctrl, Alt, AltGr, Super and Fn active after a keystroke</summary>
+    </key>
     <key name="dock-bottom" type="b">
       <default>true</default>
       <summary>Dock keyboard to bottom of screen</summary>
